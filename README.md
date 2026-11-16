@@ -215,6 +215,41 @@ a solve that can change it. For representation-only insertion, use the lower-lev
 `bspline_helper.insert_knot` function and its returned control points and knots;
 it does not update a processor model.
 
+## Fixed-x CAD conversion
+
+`convert_to_fixed_x(upper_curve, lower_curve)` derives a second representation
+without modifying the fitted reference curves. Both output surfaces use exact normalized
+`x(u) = u**2`, preserve their endpoints, and are coupled for G2 at the leading
+edge. The ordinate solve is linear; it does not optimize knots, smooth the
+control polygon, repair curvature, or retry with another configuration.
+
+The production default is degree 4 with 35 control points per surface and
+clamped, uniformly spaced simple interior knots in parameter `u`. Its 30
+interior knots are `i / 31` for `i = 1..30`. 
+Degree and pole count remain configurable; the same uniform knot construction
+is used when only those values are supplied. An explicit compatible knot vector
+is also supported when a particular basis is required:
+
+```python
+from airfoil_splines_core import convert_to_fixed_x
+
+converted = convert_to_fixed_x(reference.upper_curve, reference.lower_curve)
+custom = convert_to_fixed_x(
+    reference.upper_curve,
+    reference.lower_curve,
+    degree=5,
+    pole_count=30,
+)
+print(converted.max_error_over_chord)
+```
+
+With explicit knots, the pole count is `len(knots) - degree - 1`. The library
+does not optimize knot positions. Conversion error is measured against the
+free-x reference on an independent held-out parameter grid; it is separate from
+the original-data-to-reference fitting error. Applications may use `<1e-4`
+chord as an export acceptance or reporting target, but the core does not enforce
+that threshold, silently retry, or replace the source fit.
+
 ## Error measurement and trailing-edge thickness
 
 ```python
@@ -270,9 +305,10 @@ python -m pip wheel --no-deps . --wheel-dir dist
 
 The test suite covers parsing, normalized geometry, continuity, fitting failures,
 explicit knots, refinement, and numerical gradients. See [tests/README.md](tests/README.md)
-for numerical baseline diagnostics. Numerical defaults live in
-`src/airfoil_splines_core/config.py`; changing module-level settings affects other
-users of the package in the same process.
+for numerical baseline diagnostics. General numerical defaults live in
+`src/airfoil_splines_core/config.py`; fixed-X conversion defaults live in
+`src/airfoil_splines_core/fixed_x.py`. Changing module-level settings affects
+other users of the package in the same process.
 
 ## License
 
