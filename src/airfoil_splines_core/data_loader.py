@@ -109,32 +109,30 @@ def _find_real_le_on_spline(
         logger_func,
     )
 
+    min_distance = float(config.INPUT_LE_MIN_DISTANCE)
+    if not np.isfinite(min_distance) or min_distance < 0:
+        raise ValueError("INPUT_LE_MIN_DISTANCE must be finite and non-negative.")
+    chord_length = float(np.linalg.norm(0.5 * (contour[0] + contour[-1]) - le_point))
+    min_dist_tol = min_distance * chord_length
     insert_idx = int(np.searchsorted(s, sle))
-    ds_eps = (s[-1] - s[0]) * 1.0e-10
-    if insert_idx < len(s) and abs(s[insert_idx] - sle) < ds_eps:
-        contour[insert_idx] = le_point
-        le_index = insert_idx
-        return contour, le_index
 
-    # Avoid adding a point if the real LE is already represented in the data.
-    bbox = np.ptp(contour, axis=0)
-    scale = float(max(bbox[0], bbox[1], 1.0))
-    min_dist_tol = max(1.0e-7 * scale, 1.0e-12)
+    # Locate the LE before pruning so the original contour defines its position.
+    # Remove only consecutive neighbors on either side, preserving both TE points.
     dists = np.linalg.norm(contour - le_point, axis=1)
-    closest_idx = int(np.argmin(dists))
-    if dists[closest_idx] <= min_dist_tol:
-        logger_func(
-            "Real LE matches existing point within tolerance; no point inserted. "
-            f"Closest idx {closest_idx}, dist {dists[closest_idx]:.3e}."
-        )
-        return contour, closest_idx
-
-    contour = np.insert(contour, insert_idx, le_point, axis=0)
+    too_close = (dists < min_dist_tol) | (dists == 0.0)
+    left = right = insert_idx
+    while left > 1 and too_close[left - 1]:
+        left -= 1
+    while right < len(contour) - 1 and too_close[right]:
+        right += 1
+    contour = np.vstack((contour[:left], le_point, contour[right:]))
     logger_func(
         "Inserted real LE point from spline definition. "
-        f"Index {insert_idx}, point ({le_point[0]:.8f}, {le_point[1]:.8f})."
+        f"Index {left}, point ({le_point[0]:.8f}, {le_point[1]:.8f}); "
+        f"discarded {right - left} original neighboring point(s) "
+        f"within {min_distance:.3g} chord."
     )
-    le_index = insert_idx
+    le_index = left
     return contour, le_index
 
 

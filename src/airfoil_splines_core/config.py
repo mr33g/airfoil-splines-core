@@ -10,6 +10,12 @@ from __future__ import annotations
 # B-spline settings
 MIN_CP_NEIGHBOR_DISTANCE: float = 1.0e-3
 
+# Minimum Euclidean distance from the computed leading edge to neighboring
+# original input points, as a fraction of chord length (1e-3 = 0.1%).
+# Closer original points are discarded; the computed LE is always retained.
+# Applies without input repaneling. Zero disables pruning except exact duplicates.
+INPUT_LE_MIN_DISTANCE: float = 1.0e-3
+
 # ---- Sampling & Debugging -----------------------------------------------
 NUM_POINTS_CURVE_ERROR: int = 35000
 
