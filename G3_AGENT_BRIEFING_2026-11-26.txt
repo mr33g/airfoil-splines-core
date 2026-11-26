@@ -1,0 +1,57 @@
+AGENT BRIEFING: LEGACY G3 CONTINUITY ISSUE
+26 November 2026. Investigation evidence, not an implemented fix.
+
+REQUEST AND SCOPE
+The user requested this briefing in airfoil-splines-core, then asked to investigate a separate experimental fitter's trailing-edge handle collapse. Do not conflate the issues. No G3 implementation change is authorized by this briefing alone. User explicitly wanted the manual-seed restart first; it has now been run and failed for other solver reasons. Sparse factorization/performance tuning and repaneling are shelved.
+
+CORE LOCATION
+D:/Users/micha/Documents/Projects/src/airfoil-splines/airfoil-splines-core
+Python used: D:/Users/micha/Documents/Projects/src/airfoil-splines/airfoil-splines-tests/.venv/Scripts/python.exe
+Use OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1. Read/write UTF-8 explicitly.
+Core has preexisting config.py/data_loader.py edits, untracked experiments/ and tests/test_le_spacing.py. Preserve them. No commits/pushes were requested.
+
+CONFIRMED FINDING
+optimization/continuity_metrics.py:78 curvature_derivative_value_and_cp_grad computes d(kappa)/du, the derivative with respect to the spline parameter. g2_problem.py:373-390 equates this quantity between upper/lower sides when enforce_g3 is enabled. Geometric G3 requires matching the appropriately oriented d(kappa)/ds, with s arc length. Equal parameter derivatives are insufficient when endpoint speeds differ.
+The fallback helper is bspline_helper.py:259 compute_curvature_derivative_at_zero; inspect it together with the analytic path before changing either. Do not assume its name proves arc-length semantics. Review all callers before changing public helper semantics.
+
+FORMULAS (regular planar curve)
+a=r'(u), b=r''(u), c=r'''(u), V=a dot a, C=cross(a,b), D=a dot b, A=cross(a,c).
+kappa = C/V^(3/2)
+N = A*V - 3*C*D
+d(kappa)/du = N/V^(5/2)   [current analytic expression]
+d(kappa)/ds = N/V^3      [divide parameter derivative by sqrt(V)]
+The analytic control-point gradient must change consistently if the metric changes: d(N/V^3)=dN/V^3 - 3*N*dV/V^4. Do not change the value while leaving the old 2.5-power gradient.
+For both sides stored LE-to-TE, reversing one side into a continuous contour reverses signed curvature and traversal direction together; signed d(kappa)/ds is invariant under that reversal. Verify with an oriented synthetic join, rather than adding an arbitrary sign change.
+
+REPRODUCIBLE FILE EVIDENCE
+User BSP: D:/Users/micha/Documents/Projects/src/airfoil-nurbs/HQ_3_0_16.bsp
+Degree 4, nine poles/side, uniform interior knots 0.2/0.4/0.6/0.8. User reports legacy G3 enabled, smoothing zero. The BSP does not store fitting-settings metadata. Its measured geometry is consistent with the current parameter-derivative constraint:
+upper LE speed: 0.29858266790266114
+lower LE speed: 0.09957379323994975
+upper d(kappa)/du: 1330.9235222748543
+lower d(kappa)/du: 1330.9235222748298
+upper d(kappa)/ds: 4457.470795688448
+lower d(kappa)/ds: 13366.202882997666
+Signed LE curvatures: -57.4098305483597 and +57.409830548359885; G2 holds.
+Thus the user did not necessarily select the wrong setting: the supplied geometry satisfies the legacy implementation, but not geometric G3.
+
+Independent measurements and code:
+D:/Users/micha/Documents/Projects/src/airfoil-nurbs/runs/hq-manual-seed-audit-01/
+  join-check.json, metrics.json, audit.py, finalize.py, RESULTS.txt, index.html.
+The manual BSP and original matching HQ DAT are together there.
+Independent arc derivative helper: core/experiments/tolerance_fairing/run.py geometric_values (cross_prime/V^2 - 3*cross*dot/V^3).
+Core/experiments/compact_recovery/run.py nose_check uses that arc-length derivative, unlike the production G3 constraint. This mismatch was how the issue was found.
+
+WHY IT MATTERS / LIMITS
+Legacy G3 can depend on parametrization instead of geometry, so its label overstates the current guarantee. This can influence fit choices. It does not prove every G3 fit is visibly bad. User's nine-pole fit is visibly smoother than the previous ten-pole seed around the lower-nose shoulder and body, despite failing exact geometric G3. Maximum original-point deviation is 192.012 ppm versus old seed 183.305 ppm; positional error is not curvature quality.
+Correcting G3 may change convergence/scaling and previously saved fit results. Old BSPs do not become corrected merely because the code changes.
+
+SUGGESTED BOUNDED FOLLOW-UP (not executed)
+1. Verify analytic and fallback semantics and every consumer.
+2. Add independent tests with nonzero curvature derivative and unequal parameter speeds. A circle has zero derivative and cannot expose this bug. Check invariance under positive reparametrization, orientation of the two-sided join, and analytic control-point gradient against finite differences.
+3. If fixing, update both value/gradient and intentional caller semantics together, retain G2 behavior, and assess residual scaling/tolerances explicitly.
+4. Reproduce one controlled G3 fit from raw DAT, with a G2 control; check actual arc-length derivative mismatch, positional error and curvature plots. No broad tuning campaign or automatic continuity relaxation.
+
+SEPARATE EXPERIMENTAL FITTER
+Scratch modules: C:/Users/micha/.codex/visualizations/2026/11/17/01a1e855-3a13-7692-9a10-28580ec39229/automatic-three-01
+The nonlinear refinement there enforces G2 only. It does not enforce legacy or geometric G3. Manual seed restart used the exact saved nine-pole geometry as start AND curvature reference. It failed after upper-TE handle collapse, infeasible stage handoff and a rank-deficient Newton system. See airfoil-nurbs/runs/hq-manual-restart-02/RESULTS.txt. No change to the legacy G3 implementation occurred during that restart.

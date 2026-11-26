@@ -313,3 +313,10 @@ other users of the package in the same process.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Experimental curvature-preserving fitter
+
+An opt-in first-stage API and CLI are available with a fixed eight-pole, G2,
+0.0007-smoothing seed, guarded refinement and explicit fallback. See
+[CURVATURE_FIT.md](CURVATURE_FIT.md) for usage, result semantics and limitations.
+The existing fitter and fixed-x converter defaults are unchanged.
