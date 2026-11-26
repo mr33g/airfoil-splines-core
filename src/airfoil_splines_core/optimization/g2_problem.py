@@ -371,6 +371,9 @@ def build_g2_problem(
         return layout.gradients_to_vars(grad_upper, -grad_lower)
 
     def curvature_derivative_constraint(vars):
+        # Both sides run LE-to-TE. Reversing traversal changes the signs of
+        # signed curvature and arc length together, so d(kappa)/ds has the
+        # same sign on both sides of a geometrically G3 join.
         cp_upper, cp_lower = cached_control_points(vars)
         dk_upper, _ = curvature_derivative_value_and_cp_grad(cp_upper, upper_knot_vector, degree_upper, weights_upper_3)
         dk_lower, _ = curvature_derivative_value_and_cp_grad(cp_lower, lower_knot_vector, degree_lower, weights_lower_3)
