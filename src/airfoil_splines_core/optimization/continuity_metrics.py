@@ -81,9 +81,15 @@ def curvature_derivative_value_and_cp_grad(
     degree: int,
     weights3: list[np.ndarray] | None,
 ) -> tuple[float, np.ndarray]:
+    """Signed d(kappa)/ds and its control-point gradient at the start.
+
+    Without derivative weights only the value is returned; the constraint
+    caller supplies a finite-difference Jacobian in that case.
+    """
     grad_cp = np.zeros_like(cp)
     if weights3 is None:
-        dk = float(bspline_helper.compute_curvature_derivative_at_zero(cp, knot_vector, degree))
+        dk = float(bspline_helper.compute_curvature_derivative_at_zero(
+            cp, knot_vector, degree, arc_length=True))
         return dk, grad_cp
 
     w1, w2, w3 = weights3
@@ -98,7 +104,7 @@ def curvature_derivative_value_and_cp_grad(
     b = cross2(d1, d2)
     d = float(d1[0] * d2[0] + d1[1] * d2[1])
     num = a * v2 - 3.0 * b * d
-    denom = v2 ** 2.5
+    denom = v2 ** 3.0
     dk = float(num / denom)
 
     for i in range(len(cp)):
@@ -119,7 +125,7 @@ def curvature_derivative_value_and_cp_grad(
             ddot = float(dd1[0] * d2[0] + dd1[1] * d2[1] + d1[0] * dd2[0] + d1[1] * dd2[1])
             dv2 = 2.0 * float(d1[0] * dd1[0] + d1[1] * dd1[1])
             dnum = da * v2 + a * dv2 - 3.0 * (db * d + b * ddot)
-            grad_cp[i, coord] = dnum / denom - num * 2.5 * dv2 / (v2 ** 3.5)
+            grad_cp[i, coord] = dnum / denom - num * 3.0 * dv2 / (v2 ** 4.0)
     return dk, grad_cp
 
 

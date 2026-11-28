@@ -114,7 +114,7 @@ class NumericalContracts(unittest.TestCase):
                 def dk(curve):
                     a,b,c=[curve.derivative(n)(0) for n in (1,2,3)]
                     cross=lambda x,y:x[0]*y[1]-x[1]*y[0]
-                    return (cross(a,c)*np.dot(a,a)-3*cross(a,b)*np.dot(a,b))/np.linalg.norm(a)**5
+                    return (cross(a,c)*np.dot(a,a)-3*cross(a,b)*np.dot(a,b))/np.linalg.norm(a)**6
                 self.assertAlmostEqual(dk(proc.upper_curve), dk(proc.lower_curve), delta=2e-5)
 
     def test_empty_and_malformed_dat_are_rejected(self):

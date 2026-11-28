@@ -256,9 +256,14 @@ def compute_curvature_at_zero(control_points: np.ndarray, knot_vector: np.ndarra
         return 0.0
 
 
-def compute_curvature_derivative_at_zero(control_points: np.ndarray, knot_vector: np.ndarray, degree: int) -> float:
+def compute_curvature_derivative_at_zero(
+    control_points: np.ndarray, knot_vector: np.ndarray, degree: int, *, arc_length: bool = False
+) -> float:
     """
-    Compute the derivative of curvature with respect to the parameter u at u=0.
+    Compute the signed curvature derivative at u=0.
+
+    By default differentiate with respect to parameter u (legacy public API).
+    With arc_length=True, return d(kappa)/ds for geometric G3 continuity.
     
     The formula for curvature derivative is:
     κ' = [ (x'y''' - y'x''') (x'² + y'²) - 3 (x'y'' - y'x'') (x'x'' + y'y'') ] / (x'² + y'²)^(5/2)
@@ -279,7 +284,7 @@ def compute_curvature_derivative_at_zero(control_points: np.ndarray, knot_vector
         return 0.0
         
     numerator = (x1*y3 - y1*x3) * v2 - 3 * (x1*y2 - y1*x2) * (x1*x2 + y1*y2)
-    denominator = v2**(2.5)
+    denominator = v2**(3.0 if arc_length else 2.5)
     
     return numerator / denominator
 
