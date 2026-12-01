@@ -32,6 +32,16 @@ def normalize_vector(vec: np.ndarray | None) -> np.ndarray | None:
         return None
 
 
+_TE_BLEND_RANGE: float = 0.8
+_TE_BLEND_DECAY: float = 1.0 / _TE_BLEND_RANGE - 1.0
+
+
+def _te_blend_profile(x: np.ndarray) -> np.ndarray:
+    """AirfoilEditor exponential chordwise blend weight from 0 at LE to 1 at TE."""
+    xc = np.clip(x, 0.0, 1.0)
+    return xc * np.exp(-_TE_BLEND_DECAY * (1.0 - xc))
+
+
 def apply_te_thickness_to_reference(
     upper_data: np.ndarray,
     lower_data: np.ndarray,
@@ -49,13 +59,36 @@ def apply_te_thickness_to_reference(
     if abs(te_delta) <= 1e-9:
         return adjusted_upper, adjusted_lower
 
-    blend_range = 0.8
-    decay = 1.0 / blend_range - 1.0
     half_delta = 0.5 * te_delta
     for surface, offset in ((adjusted_upper, half_delta), (adjusted_lower, -half_delta)):
-        x = np.clip(surface[:, 0], 0.0, 1.0)
-        surface[:, 1] += offset * x * np.exp(-decay * (1.0 - x))
+        surface[:, 1] += offset * _te_blend_profile(surface[:, 0])
     return adjusted_upper, adjusted_lower
+
+
+def unit_te_thickness_pole_offsets(curve: interpolate.BSpline) -> np.ndarray:
+    """Compute unit vertical control-point offsets matching the TE blend profile.
+
+    Pins the first three leading-edge poles to zero (preserving exact G0, G1, G2,
+    and G3 nose continuity for arbitrary thickness deltas) and sets the trailing-edge
+    pole offset to 1.0 while fitting interior poles in linear least squares.
+    """
+    n = len(curve.c)
+    dy = np.zeros(n, dtype=float)
+    if n == 0:
+        return dy
+    dy[-1] = 1.0
+    pin = min(3, n - 1)
+    if n <= pin + 1:
+        return dy
+
+    t_start = float(curve.t[curve.k])
+    t_end = float(curve.t[-(curve.k + 1)])
+    u_grid = np.linspace(t_start, t_end, 257)[1:-1]
+    psi = _te_blend_profile(curve(u_grid)[:, 0])
+    basis = interpolate.BSpline(curve.t, np.eye(n, dtype=float), curve.k)(u_grid)
+    rhs = psi - basis[:, -1]
+    dy[pin:-1] = np.linalg.lstsq(basis[:, pin:-1], rhs, rcond=None)[0]
+    return dy
 
 
 def calculate_curvature_comb_data(

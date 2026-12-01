@@ -91,6 +91,32 @@ class CoreTests(unittest.TestCase):
         np.testing.assert_allclose(l_t[0], [0.0, 0.0], atol=1e-12)
         self.assertAlmostEqual(float(u_t[-1, 1] - l_t[-1, 1]), 0.004, places=10)
 
+    def test_unit_te_pole_offsets_preserve_g3_nose_and_match_blend(self):
+        from scipy.interpolate import BSpline
+        from airfoil_splines_core import normal_error_metrics
+        from airfoil_splines_core.auto_fit import nose_continuity_metrics
+
+        parsed = parse_airfoil_data(_naca0012_selig_text(), logger_func=lambda _: None)
+        fit = auto_fit_airfoil(parsed.upper, parsed.lower)
+        dy_u = bspline_helper.unit_te_thickness_pole_offsets(fit.upper_curve)
+        dy_l = bspline_helper.unit_te_thickness_pole_offsets(fit.lower_curve)
+
+        u_cp = fit.upper_control_points.copy()
+        l_cp = fit.lower_control_points.copy()
+        u_cp[:, 1] += 0.005 * dy_u
+        l_cp[:, 1] -= 0.005 * dy_l
+        u_curve = BSpline(fit.upper_knot_vector, u_cp, fit.degree_upper)
+        l_curve = BSpline(fit.lower_knot_vector, l_cp, fit.degree_lower)
+
+        self.assertAlmostEqual(float(u_curve(1.0)[1] - l_curve(1.0)[1]), 0.01, places=10)
+        nose = nose_continuity_metrics((u_curve, l_curve))
+        self.assertLess(nose["relative_g2_mismatch"], 1e-12)
+        self.assertLess(nose["relative_g3_mismatch"], 1e-10)
+
+        u_ref, l_ref = bspline_helper.apply_te_thickness_to_reference(parsed.upper, parsed.lower, 0.01)
+        self.assertLess(normal_error_metrics(u_curve, u_ref)["max_error"], 1e-4)
+        self.assertLess(normal_error_metrics(l_curve, l_ref)["max_error"], 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()
