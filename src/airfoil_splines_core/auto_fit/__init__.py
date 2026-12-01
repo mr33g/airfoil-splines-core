@@ -12,7 +12,6 @@ from .diagnostics import (
 )
 from .solver import (
     CompactAirfoilModel,
-    fit_fixed_poles,
     invert_x,
     invert_x_bisection,
     marsden_u_squared_abscissae,
@@ -28,7 +27,6 @@ __all__ = [
     "estimate_input_noise",
     "estimate_side_noise_ppm",
     "evaluate_fit_diagnostics",
-    "fit_fixed_poles",
     "geometric_values",
     "invert_x",
     "invert_x_bisection",

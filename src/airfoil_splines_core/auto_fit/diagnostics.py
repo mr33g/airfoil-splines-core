@@ -1,8 +1,6 @@
 """Noise estimation, systematic-residual analysis, and curvature diagnostics."""
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Sequence
 
 import numpy as np
@@ -331,19 +329,6 @@ def evaluate_fit_diagnostics(
         "nose": nose,
         "per_side": per_side,
     }
-
-
-def save_bsp(path: Path, curves: Sequence[BSpline], name: str) -> None:
-    """Export paired BSpline curves in standard airfoil-splines JSON .bsp format."""
-    payload = {"name": str(name)}
-    for side_name, curve in zip(("upper", "lower"), curves):
-        payload[side_name] = {
-            "px": [float(v) for v in curve.c[:, 0]],
-            "py": [float(v) for v in curve.c[:, 1]],
-            "knots": [float(v) for v in curve.t],
-            "degree": int(curve.k),
-        }
-    Path(path).write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def normal_error_metrics(

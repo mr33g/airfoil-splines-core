@@ -12,8 +12,6 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.interpolate import BSpline
 
-from . import bspline_helper
-
 
 def uniform_fixed_x_knots(degree: int, pole_count: int) -> np.ndarray:
     """Return a clamped unit-domain vector with simple uniform interior knots."""
@@ -115,17 +113,6 @@ class FixedXConversion:
             self.knots,
             np.c_[self.abscissae, self.ordinates[side]],
             self.degree,
-        )
-
-    def calculate_curvature_comb_data(
-        self, num_points_per_segment=200, scale_factor=0.050
-    ):
-        """Return comb segments using the same representation as a fitted model."""
-        return bspline_helper.calculate_curvature_comb_data(
-            self.upper_curve,
-            self.lower_curve,
-            num_points_per_segment,
-            scale_factor,
         )
 
 

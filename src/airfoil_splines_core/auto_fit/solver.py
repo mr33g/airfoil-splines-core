@@ -734,24 +734,3 @@ class CompactAirfoilModel:
             "parameters": result.x.copy(),
         }
         return curves, info
-
-
-def fit_fixed_poles(
-    upper_data: np.ndarray,
-    lower_data: np.ndarray,
-    poles: int | tuple[int, int],
-    *,
-    degree: int = 5,
-    continuity: int = 3,
-    residual_mode: str = "normal",
-    max_nfev: int = 300,
-) -> tuple[tuple[BSpline, BSpline], dict]:
-    """Convenience wrapper to fit a fixed pole count with exact G2/G3."""
-    model = CompactAirfoilModel(
-        (upper_data, lower_data),
-        poles,
-        degree=degree,
-        continuity=continuity,
-        residual_mode=residual_mode,
-    )
-    return model.fit(max_nfev=max_nfev)

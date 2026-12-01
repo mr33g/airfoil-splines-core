@@ -571,20 +571,6 @@ def parse_airfoil_data(text: str, logger_func=print, repanel_input: bool | None 
     return AirfoilData(upper_surface, lower_surface, airfoil_name, thickened, te_thickness)
 
 
-def find_shoulder_x_coords(upper_data, lower_data):
-    """
-    Identifies the x-coordinates for the upper and lower shared vertices (shoulder points)
-    based on maximum/minimum y-values in the original airfoil data.
-    """
-    upper_max_y_idx = np.argmax(upper_data[:, 1])
-    upper_shoulder_x = upper_data[upper_max_y_idx, 0]
-
-    lower_min_y_idx = np.argmin(lower_data[:, 1])
-    lower_shoulder_x = lower_data[lower_min_y_idx, 0]
-
-    return upper_shoulder_x, lower_shoulder_x
-
-
 def export_airfoil_to_selig_format(upper_surface, lower_surface, airfoil_name, filename):
     """
     Export airfoil data in Selig format to a .dat file.
