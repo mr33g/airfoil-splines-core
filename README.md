@@ -99,26 +99,30 @@ smoothing-weight slider:
   shared leading edge).
 - **Automatic stopping**: stops when both surfaces meet the target, reach the
   auto-estimated input coordinate noise floor, or trigger a curvature guard
-  (including the scale-invariant forward-zone $\operatorname{asinh}(\kappa)$
-  non-monotonicity check `fwd_asinh_excess_tv`).
+  (including per-surface guard freezing when `allow_asymmetric=True` and the
+  scale-invariant forward-zone $\operatorname{asinh}(\kappa)$ non-monotonicity
+  check `fwd_asinh_excess_tv`).
 
 ### `AutoFitConfig` and `config.py`
 
-All defaults live in `src/airfoil_splines_core/config.py` and can be overridden
-per call via `AutoFitConfig`:
+All defaults live in `src/airfoil_splines_core/config.py` (`AUTO_FIT_*`, plus
+coordinate preparation constants `INPUT_LE_MIN_DISTANCE` and optional
+`ENABLE_INPUT_REPANELING` / `INPUT_REPANEL_*`) and can be overridden per call
+via `AutoFitConfig`:
 
 | Field | Default | Role |
 | --- | ---: | --- |
 | `degree` / `continuity` | `5` / `3` | B-spline degree (`>= 3`) and LE continuity (`2` or `3`) |
 | `target_max_ppm` / `target_rms_ppm` | `100.0` / `25.0` | Normal-distance accuracy targets (ppm of chord) |
 | `min_poles` / `max_poles` | `None` / `12` | Starting (`degree + 1`) and maximum poles per surface |
-| `allow_asymmetric` | `True` | Allow different pole counts on upper and lower surfaces |
+| `allow_asymmetric` | `True` | Independent upper/lower pole counts and per-side guard freezing |
 | `noise_max_multiplier` / `noise_rms_multiplier` | `3.5` / `1.25` | Noise-floor relaxation multipliers |
 | `min_relative_improvement` | `0.12` | Diminishing-returns stopping threshold |
 | `aft_turn_prominence` | `0.05` | Prominence threshold for aft curvature turns |
 | `max_tv_jump_ratio` / `max_tv_jump_with_turns_ratio` | `1.65` / `1.30` | Aft curvature total-variation jump guards |
 | `max_extra_turns_tv_ratio` / `guard_min_rms_drop` | `1.25` / `0.25` | Reversal-vs-oscillation thresholds |
 | `max_te_curvature_jump` | `3.0` | Trailing-edge curvature spike guard |
+| `guard_max_ref_multiplier` | `4.0` | Coarse-grid cap (`multiplier * target_max_ppm`) on off-shape guard reference |
 | `fwd_x_min` / `fwd_x_max` | `0.0005` / `0.15` | Forward-zone chord interval for $\operatorname{asinh}(\kappa)$ guard |
 | `max_fwd_asinh_excess_tv` / `fwd_asinh_min_jump` | `0.20` / `0.15` | Forward-zone curvature dent guard |
 
@@ -163,8 +167,10 @@ distance and returns `signed_residuals`, `abs_residuals`, `sum_sq`, `rms`,
 `max_error`, `max_error_idx`, `u_at_max_error`, and `parameters`.
 
 `apply_te_thickness_to_reference` adjusts copies of normalized surfaces to a
-target normalized trailing-edge gap using the exponential chordwise blend from
-PlanformCreator2 while leaving the leading edge fixed.
+target normalized trailing-edge gap using an exponential chordwise blend while
+leaving the leading edge fixed. `unit_te_thickness_pole_offsets` computes the
+matching unit-gap vertical pole displacement profile on a fitted `BSpline` for
+zero-refit interactive preview while preserving exact leading-edge G2/G3 poles.
 
 ## Export and integration
 

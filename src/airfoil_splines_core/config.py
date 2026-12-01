@@ -33,6 +33,7 @@ AUTO_FIT_MAX_TV_JUMP_WITH_TURNS_RATIO: float = 1.30
 AUTO_FIT_MAX_EXTRA_TURNS_TV_RATIO: float = 1.25
 AUTO_FIT_GUARD_MIN_RMS_DROP: float = 0.25
 AUTO_FIT_MAX_TE_CURVATURE_JUMP: float = 3.0
+AUTO_FIT_GUARD_MAX_REF_MULTIPLIER: float = 4.0
 
 # Leading-edge / forward-zone scale-invariant asinh(curvature) guard.
 AUTO_FIT_FWD_X_MIN: float = 0.0005

@@ -4,6 +4,7 @@ from .auto_fit import (
     AutoFitConfig,
     AutoFitResult,
     auto_fit_airfoil,
+    auto_fit_config_for_bias,
     normal_error_metrics,
     project_closest_u,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "DEFAULT_FIXED_X_POLES",
     "FIXED_X_CHECK_PARAMETERS",
     "auto_fit_airfoil",
+    "auto_fit_config_for_bias",
     "convert_to_fixed_x",
     "uniform_fixed_x_knots",
     "export_bspline_to_bsp",

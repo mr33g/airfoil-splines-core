@@ -1,5 +1,10 @@
 """Automatic single-stage exact-G2/G3 B-spline fitting for normalized airfoils."""
-from .adaptive import AutoFitConfig, AutoFitResult, auto_fit_airfoil
+from .adaptive import (
+    AutoFitConfig,
+    AutoFitResult,
+    auto_fit_airfoil,
+    auto_fit_config_for_bias,
+)
 from .diagnostics import (
     count_prominent_turns,
     estimate_input_noise,
@@ -23,6 +28,7 @@ __all__ = [
     "AutoFitResult",
     "CompactAirfoilModel",
     "auto_fit_airfoil",
+    "auto_fit_config_for_bias",
     "count_prominent_turns",
     "estimate_input_noise",
     "estimate_side_noise_ppm",

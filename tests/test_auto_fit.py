@@ -181,11 +181,33 @@ class AutoFitCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             AutoFitConfig(residual_mode="invalid")
         with self.assertRaises(ValueError):
+            AutoFitConfig(guard_max_ref_multiplier=0.0)
+        with self.assertRaises(ValueError):
             auto_fit_airfoil(obs[0][:3], obs[1])
         bad = obs[0].copy()
         bad[5, 0] = bad[4, 0]
         with self.assertRaises(ValueError):
             auto_fit_airfoil(bad, obs[1])
+
+    def test_per_side_curvature_guard_freezes_single_degraded_surface(self):
+        # Construct an asymmetric exact-G3 case where at (7, 7) -> (8, 8) upper triggers
+        # curvature_guard while lower still benefits cleanly from an 8th pole.
+        _, base_obs = _synthetic_g3_deg5_airfoil()
+        x = base_obs[0][:, 0]
+        obs_u = base_obs[0].copy()
+        obs_l = base_obs[1].copy()
+        obs_u[:, 1] += 0.0045 * np.sin(np.pi * x) * np.exp(-((x - 0.58) / 0.16) ** 2)
+        obs_u[[0, -1]] = base_obs[0][[0, -1]]
+        obs_l[:, 1] += 1.5e-4 * np.exp(-((x - 0.55) / 0.18) ** 2) * np.sin(5.0 * np.pi * x)
+        obs_l[[0, -1]] = base_obs[1][[0, -1]]
+
+        sym = auto_fit_airfoil(obs_u, obs_l, AutoFitConfig(allow_asymmetric=False))
+        asym = auto_fit_airfoil(obs_u, obs_l, AutoFitConfig(allow_asymmetric=True))
+        self.assertTrue(asym.valid_geometry)
+        self.assertEqual(sym.poles, (7, 7))
+        self.assertEqual(asym.poles, (7, 8))
+        self.assertIn("freeze_upper_curvature_guard", [h["decision"] for h in asym.history])
+        self.assertLess(asym.metrics["per_side"][1]["max_ppm"], sym.metrics["per_side"][1]["max_ppm"])
 
 
 if __name__ == "__main__":
