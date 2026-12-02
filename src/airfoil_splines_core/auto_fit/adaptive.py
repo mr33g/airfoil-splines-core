@@ -42,7 +42,7 @@ class AutoFitConfig:
     fwd_x_max: float = core_config.AUTO_FIT_FWD_X_MAX
     max_fwd_asinh_excess_tv: float = core_config.AUTO_FIT_MAX_FWD_ASINH_EXCESS_TV
     fwd_asinh_min_jump: float = core_config.AUTO_FIT_FWD_ASINH_MIN_JUMP
-    min_spacing_fraction: float = 0.05
+    min_spacing_fraction: float = core_config.AUTO_FIT_MIN_SPACING_FRACTION
     max_nfev: int = 300
 
     def __post_init__(self) -> None:
@@ -79,6 +79,12 @@ def auto_fit_config_for_bias(
     guard_excess_scale = 2.2 ** b
     min_poles = cfg.degree + 1 if cfg.min_poles is None else max(cfg.min_poles, cfg.degree + 1)
     scaled_max_poles = max(min_poles, int(round(cfg.max_poles + 4.0 * b)))
+    base_msf = float(np.clip(cfg.min_spacing_fraction, 0.0, 0.50))
+    if b < 0.0:
+        scaled_msf = base_msf + (-b) * max(0.0, 0.50 - base_msf)
+    else:
+        msf_floor = min(base_msf, 0.15)
+        scaled_msf = base_msf - b * (base_msf - msf_floor)
 
     return replace(
         cfg,
@@ -99,6 +105,7 @@ def auto_fit_config_for_bias(
         + max(0.25, (cfg.max_te_curvature_jump - 1.0) * guard_excess_scale),
         max_fwd_asinh_excess_tv=cfg.max_fwd_asinh_excess_tv * (2.5 ** b),
         fwd_asinh_min_jump=cfg.fwd_asinh_min_jump * (2.0 ** b),
+        min_spacing_fraction=float(np.clip(scaled_msf, 0.0, 0.50)),
     )
 
 

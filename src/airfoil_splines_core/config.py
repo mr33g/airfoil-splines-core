@@ -20,6 +20,9 @@ AUTO_FIT_TARGET_MAX_PPM: float = 100.0
 AUTO_FIT_TARGET_RMS_PPM: float = 25.0
 AUTO_FIT_MAX_POLES: int = 12
 AUTO_FIT_ALLOW_ASYMMETRIC: bool = True
+# Minimum spacing between adjacent control-point x positions as a fraction of
+# uniform chordwise spacing (0.05 = loose clustering; ~0.35-0.50 = well-spread for PSO).
+AUTO_FIT_MIN_SPACING_FRACTION: float = 0.4
 
 # Noise-floor relaxation multipliers applied to estimated input coordinate noise.
 AUTO_FIT_NOISE_MAX_MULTIPLIER: float = 3.5
