@@ -189,6 +189,27 @@ class AutoFitCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             auto_fit_airfoil(bad, obs[1])
 
+    def test_pso_config_caps_pole_span_without_changing_cad_default(self):
+        from airfoil_splines_core import auto_fit_config_for_pso
+
+        _, obs = _synthetic_g3_deg5_airfoil()
+        cad_cfg = AutoFitConfig()
+        self.assertIsNone(cad_cfg.max_pole_span)
+        self.assertEqual(cad_cfg.x_spacing_reg_weight, 0.0)
+
+        cad_res = auto_fit_airfoil(obs[0], obs[1], cad_cfg)
+        self.assertEqual(cad_res.poles, (6, 6))
+
+        pso_cfg = auto_fit_config_for_pso(max_pole_span=0.34, x_spacing_reg_weight=0.20)
+        pso_res = auto_fit_airfoil(obs[0], obs[1], pso_cfg)
+        self.assertTrue(pso_res.is_fitted())
+        self.assertTrue(pso_res.passed_target)
+        for side_curve in pso_res.curves:
+            max_span = float(np.max(np.diff(side_curve.c[1:, 0])))
+            self.assertLessEqual(max_span, 0.34 + 1e-9)
+        self.assertLess(pso_res.metrics["rms_ppm"], 10.0)
+        self.assertLess(pso_res.metrics["nose"]["relative_g3_mismatch"], 1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()

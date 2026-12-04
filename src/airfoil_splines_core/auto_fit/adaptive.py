@@ -43,6 +43,8 @@ class AutoFitConfig:
     max_fwd_asinh_excess_tv: float = core_config.AUTO_FIT_MAX_FWD_ASINH_EXCESS_TV
     fwd_asinh_min_jump: float = core_config.AUTO_FIT_FWD_ASINH_MIN_JUMP
     min_spacing_fraction: float = core_config.AUTO_FIT_MIN_SPACING_FRACTION
+    x_spacing_reg_weight: float = 0.0
+    max_pole_span: float | None = None
     max_nfev: int = 300
 
     def __post_init__(self) -> None:
@@ -58,6 +60,12 @@ class AutoFitConfig:
             raise ValueError("AutoFitConfig.target_rms_ppm must be finite and positive.")
         if not np.isfinite(self.guard_max_ref_multiplier) or self.guard_max_ref_multiplier <= 0:
             raise ValueError("AutoFitConfig.guard_max_ref_multiplier must be finite and positive.")
+        if not np.isfinite(self.x_spacing_reg_weight) or self.x_spacing_reg_weight < 0:
+            raise ValueError("AutoFitConfig.x_spacing_reg_weight must be finite and >= 0.")
+        if self.max_pole_span is not None and (
+            not np.isfinite(self.max_pole_span) or self.max_pole_span <= 0.0 or self.max_pole_span > 1.0
+        ):
+            raise ValueError("AutoFitConfig.max_pole_span must be None or in (0, 1].")
         start_n = self.degree + 1 if self.min_poles is None else self.min_poles
         if isinstance(self.max_poles, bool) or not isinstance(self.max_poles, int) or self.max_poles < start_n:
             raise ValueError("AutoFitConfig.max_poles must be >= max(min_poles, degree + 1).")
@@ -106,6 +114,28 @@ def auto_fit_config_for_bias(
         max_fwd_asinh_excess_tv=cfg.max_fwd_asinh_excess_tv * (2.5 ** b),
         fwd_asinh_min_jump=cfg.fwd_asinh_min_jump * (2.0 ** b),
         min_spacing_fraction=float(np.clip(scaled_msf, 0.0, 0.50)),
+    )
+
+
+def auto_fit_config_for_pso(
+    base: AutoFitConfig | None = None,
+    *,
+    max_pole_span: float = 0.34,
+    x_spacing_reg_weight: float = 0.20,
+    min_spacing_fraction: float = 0.25,
+) -> AutoFitConfig:
+    """Return an AutoFitConfig tuned for fixed-x PSO optimization seeds.
+
+    Leaves the default CAD AutoFitConfig untouched while adding gentle Marsden
+    x-logit regularization and a maximum chordwise control-point span cap so
+    fixed-x optimizers retain mid-chord shaping authority.
+    """
+    cfg = base or AutoFitConfig()
+    return replace(
+        cfg,
+        min_spacing_fraction=float(np.clip(min_spacing_fraction, 0.0, 0.50)),
+        x_spacing_reg_weight=float(max(0.0, x_spacing_reg_weight)),
+        max_pole_span=float(max_pole_span) if max_pole_span is not None else None,
     )
 
 
@@ -388,6 +418,7 @@ def auto_fit_airfoil(
             continuity=cfg.continuity,
             residual_mode=cfg.residual_mode,
             min_spacing_fraction=cfg.min_spacing_fraction,
+            x_spacing_reg_weight=cfg.x_spacing_reg_weight,
         )
         curves, info = model.fit(warm_curves=None, max_nfev=cfg.max_nfev)
         diag = evaluate_fit_diagnostics(
@@ -420,8 +451,12 @@ def auto_fit_airfoil(
                 curves, info, diag = warm_curves_out, warm_info, warm_diag
 
         valid = _is_geometrically_valid(diag, cfg.continuity)
-        passes_u = _side_passes(diag["per_side"][0], eff_max[0], eff_rms[0])
-        passes_l = _side_passes(diag["per_side"][1], eff_max[1], eff_rms[1])
+        span_u = float(np.max(np.diff(curves[0].c[1:, 0])))
+        span_l = float(np.max(np.diff(curves[1].c[1:, 0])))
+        span_ok_u = cfg.max_pole_span is None or span_u <= cfg.max_pole_span
+        span_ok_l = cfg.max_pole_span is None or span_l <= cfg.max_pole_span
+        passes_u = _side_passes(diag["per_side"][0], eff_max[0], eff_rms[0]) and span_ok_u
+        passes_l = _side_passes(diag["per_side"][1], eff_max[1], eff_rms[1]) and span_ok_l
         passes_both = valid and passes_u and passes_l
 
         step_record = {
@@ -492,7 +527,8 @@ def auto_fit_airfoil(
                 status = "curvature_guard"
                 break
 
-            if not passes_both and _diminishing_returns(best_diag, diag, prev_incremented, cfg):
+            span_violated = (not span_ok_u) or (not span_ok_l)
+            if not passes_both and not span_violated and _diminishing_returns(best_diag, diag, prev_incremented, cfg):
                 # If a single-side asymmetric bump stalled, the other surface may be
                 # pinning the shared G2/G3 leading edge. Try bumping the other side once.
                 single_side = prev_incremented[0] != prev_incremented[1]
@@ -590,8 +626,18 @@ def auto_fit_airfoil(
             best_curves, data, independent_inversion=True, metric_mode=cfg.residual_mode
         )
         final_valid = _is_geometrically_valid(final_diag, cfg.continuity)
+        final_span_ok_u = (
+            cfg.max_pole_span is None
+            or float(np.max(np.diff(best_curves[0].c[1:, 0]))) <= cfg.max_pole_span
+        )
+        final_span_ok_l = (
+            cfg.max_pole_span is None
+            or float(np.max(np.diff(best_curves[1].c[1:, 0]))) <= cfg.max_pole_span
+        )
         final_passed = (
             final_valid
+            and final_span_ok_u
+            and final_span_ok_l
             and _side_passes(final_diag["per_side"][0], eff_max[0], eff_rms[0])
             and _side_passes(final_diag["per_side"][1], eff_max[1], eff_rms[1])
         )

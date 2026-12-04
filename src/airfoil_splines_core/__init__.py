@@ -5,6 +5,7 @@ from .auto_fit import (
     AutoFitResult,
     auto_fit_airfoil,
     auto_fit_config_for_bias,
+    auto_fit_config_for_pso,
     normal_error_metrics,
     project_closest_u,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "FIXED_X_CHECK_PARAMETERS",
     "auto_fit_airfoil",
     "auto_fit_config_for_bias",
+    "auto_fit_config_for_pso",
     "convert_to_fixed_x",
     "uniform_fixed_x_knots",
     "export_bspline_to_bsp",

@@ -218,6 +218,7 @@ class CompactAirfoilModel:
         continuity: int = 3,
         residual_mode: str = "normal",
         min_spacing_fraction: float = 0.05,
+        x_spacing_reg_weight: float = 0.0,
         thickness_guard_weight: float = 5000.0,
         te_max_curvature: float = 3.0,
         te_curvature_guard_weight: float = 5.0,
@@ -235,6 +236,7 @@ class CompactAirfoilModel:
         self.continuity = int(continuity)
         self.residual_mode = str(residual_mode)
         self.min_spacing_fraction = float(np.clip(min_spacing_fraction, 0.0, 0.5))
+        self.x_spacing_reg_weight = float(max(0.0, x_spacing_reg_weight))
         self.poles_per_side = (
             (int(poles[0]), int(poles[1]))
             if isinstance(poles, tuple)
@@ -256,13 +258,17 @@ class CompactAirfoilModel:
         # spacing floor that prevents adjacent poles from collapsing anywhere.
         self.marsden_intervals = []
         self.spacing_floors = []
+        self._marsden_logits = []
         self.free_fraction = 1.0 - self.min_spacing_fraction
         for kv in self.knots:
             xc = marsden_u_squared_abscissae(kv, self.degree)
             intervals = np.maximum(np.diff(np.r_[0.0, xc[2:]]), 1e-8)
             intervals = intervals / np.sum(intervals)
             self.marsden_intervals.append(intervals)
-            self.spacing_floors.append(self.min_spacing_fraction * intervals)
+            floor = self.min_spacing_fraction * intervals
+            self.spacing_floors.append(floor)
+            free_sm = np.maximum((intervals - floor) / self.free_fraction, 1e-6)
+            self._marsden_logits.append(np.clip(np.log(free_sm[:-1] / free_sm[-1]), -4.8, 4.8))
 
         # Exact basis derivative weights at u = 0 for each side
         self.a = []
@@ -677,6 +683,18 @@ class CompactAirfoilModel:
 
                 residuals.append(w_te * viol)
                 jacobians.append(w_te * k_jac)
+
+        # 4. Optional Marsden logit L2 regularization (disabled by default for CAD fits)
+        if self.x_spacing_reg_weight > 0.0:
+            w_reg = self.x_spacing_reg_weight
+            for side in (0, 1):
+                sx, _ = self.slices[side]
+                mx = self.mx[side]
+                if mx > 0:
+                    residuals.append(w_reg * (z_arr[sx] - self._marsden_logits[side]))
+                    reg_jac = np.zeros((mx, self.size), dtype=float)
+                    reg_jac[np.arange(mx), np.arange(sx.start, sx.stop)] = w_reg
+                    jacobians.append(reg_jac)
 
         res_vec = np.concatenate(residuals)
         jac_mat = np.vstack(jacobians)

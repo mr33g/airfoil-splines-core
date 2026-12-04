@@ -4,6 +4,7 @@ from .adaptive import (
     AutoFitResult,
     auto_fit_airfoil,
     auto_fit_config_for_bias,
+    auto_fit_config_for_pso,
 )
 from .diagnostics import (
     count_prominent_turns,
@@ -29,6 +30,7 @@ __all__ = [
     "CompactAirfoilModel",
     "auto_fit_airfoil",
     "auto_fit_config_for_bias",
+    "auto_fit_config_for_pso",
     "count_prominent_turns",
     "estimate_input_noise",
     "estimate_side_noise_ppm",
