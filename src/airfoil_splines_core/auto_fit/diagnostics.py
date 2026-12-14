@@ -273,6 +273,20 @@ def evaluate_fit_diagnostics(
             if ak_fwd.size >= 2
             else 0.0
         )
+        x_fwd = x_grid[fwd]
+        if x_fwd.size >= 2 and abs(float(kappa[0])) > 1e-12:
+            nose_sign = -1.0 if float(kappa[0]) < 0.0 else 1.0
+            decay_fwd = -nose_sign * kappa_s[fwd]
+            shoulder_end = max(1, min(int(np.searchsorted(x_fwd, 0.02)) + 1, decay_fwd.size))
+            peak_ix = int(np.argmax(decay_fwd[:shoulder_end]))
+            d_tail = decay_fwd[peak_ix:]
+            if d_tail.size >= 2:
+                ad_slope = np.arcsinh(d_tail / 20.0)
+                fwd_slope_rebound = float(np.max(ad_slope - np.minimum.accumulate(ad_slope)))
+            else:
+                fwd_slope_rebound = 0.0
+        else:
+            fwd_slope_rebound = 0.0
 
         turns_002 = count_prominent_turns(k_aft01, 0.02)
         turns_005 = count_prominent_turns(k_aft01, aft_turn_prominence)
@@ -298,6 +312,7 @@ def evaluate_fit_diagnostics(
             "aft_inflections": inflections,
             "aft_curvature_tv": aft_tv,
             "fwd_asinh_excess_tv": fwd_asinh_excess_tv,
+            "fwd_slope_rebound": fwd_slope_rebound,
             "te_curvature_max": te_k_max,
             "min_cp_dx": min_dx,
             "min_rel_cp_dx": float(min_dx / med_dx) if med_dx > 1e-15 else 0.0,

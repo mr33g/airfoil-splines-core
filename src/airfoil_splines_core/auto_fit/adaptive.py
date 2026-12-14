@@ -7,6 +7,7 @@ stopping early if the input noise floor or curvature-oscillation guard is met.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 import time
 
@@ -32,20 +33,14 @@ class AutoFitConfig:
     noise_rms_multiplier: float = core_config.AUTO_FIT_NOISE_RMS_MULTIPLIER
     min_relative_improvement: float = core_config.AUTO_FIT_MIN_RELATIVE_IMPROVEMENT
     aft_turn_prominence: float = core_config.AUTO_FIT_AFT_TURN_PROMINENCE
-    max_tv_jump_ratio: float = core_config.AUTO_FIT_MAX_TV_JUMP_RATIO
-    max_tv_jump_with_turns_ratio: float = core_config.AUTO_FIT_MAX_TV_JUMP_WITH_TURNS_RATIO
-    max_extra_turns_tv_ratio: float = core_config.AUTO_FIT_MAX_EXTRA_TURNS_TV_RATIO
     guard_min_rms_drop: float = core_config.AUTO_FIT_GUARD_MIN_RMS_DROP
-    max_te_curvature_jump: float = core_config.AUTO_FIT_MAX_TE_CURVATURE_JUMP
     guard_max_ref_multiplier: float = core_config.AUTO_FIT_GUARD_MAX_REF_MULTIPLIER
     fwd_x_min: float = core_config.AUTO_FIT_FWD_X_MIN
     fwd_x_max: float = core_config.AUTO_FIT_FWD_X_MAX
-    max_fwd_asinh_excess_tv: float = core_config.AUTO_FIT_MAX_FWD_ASINH_EXCESS_TV
-    fwd_asinh_min_jump: float = core_config.AUTO_FIT_FWD_ASINH_MIN_JUMP
+    max_fwd_slope_rebound: float = core_config.AUTO_FIT_MAX_FWD_SLOPE_REBOUND
     min_spacing_fraction: float = core_config.AUTO_FIT_MIN_SPACING_FRACTION
-    x_spacing_reg_weight: float = 0.0
-    max_pole_span: float | None = None
     max_nfev: int = 300
+    max_search_nfev: int = 1200
 
     def __post_init__(self) -> None:
         if isinstance(self.degree, bool) or not isinstance(self.degree, int) or self.degree < 3:
@@ -60,12 +55,16 @@ class AutoFitConfig:
             raise ValueError("AutoFitConfig.target_rms_ppm must be finite and positive.")
         if not np.isfinite(self.guard_max_ref_multiplier) or self.guard_max_ref_multiplier <= 0:
             raise ValueError("AutoFitConfig.guard_max_ref_multiplier must be finite and positive.")
-        if not np.isfinite(self.x_spacing_reg_weight) or self.x_spacing_reg_weight < 0:
-            raise ValueError("AutoFitConfig.x_spacing_reg_weight must be finite and >= 0.")
-        if self.max_pole_span is not None and (
-            not np.isfinite(self.max_pole_span) or self.max_pole_span <= 0.0 or self.max_pole_span > 1.0
-        ):
-            raise ValueError("AutoFitConfig.max_pole_span must be None or in (0, 1].")
+        for name in ("noise_max_multiplier", "noise_rms_multiplier"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"AutoFitConfig.{name} must be finite and positive.")
+        for name in ("max_nfev", "max_search_nfev"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"AutoFitConfig.{name} must be a positive integer.")
+        if not np.isfinite(self.min_spacing_fraction) or not 0 <= self.min_spacing_fraction <= 0.5:
+            raise ValueError("AutoFitConfig.min_spacing_fraction must be in [0, 0.5].")
         start_n = self.degree + 1 if self.min_poles is None else self.min_poles
         if isinstance(self.max_poles, bool) or not isinstance(self.max_poles, int) or self.max_poles < start_n:
             raise ValueError("AutoFitConfig.max_poles must be >= max(min_poles, degree + 1).")
@@ -74,7 +73,11 @@ class AutoFitConfig:
 def auto_fit_config_for_bias(
     bias: float, base: AutoFitConfig | None = None
 ) -> AutoFitConfig:
-    """Scale AutoFitConfig smoothly between -1.0 (Smooth) and +1.0 (Accurate)."""
+    """Adjust quality requirements from Smooth (-1) to Accurate (+1).
+
+    Input-noise multipliers and numerical search controls are independent of
+    this preference: changing bias cannot make the input data more trustworthy.
+    """
     if not np.isfinite(bias):
         raise ValueError("Fit balance bias must be finite.")
     cfg = base or AutoFitConfig()
@@ -83,59 +86,13 @@ def auto_fit_config_for_bias(
         return cfg
 
     target_scale = 3.0 ** (-b)
-    noise_scale = 2.0 ** (-b)
-    guard_excess_scale = 2.2 ** b
-    min_poles = cfg.degree + 1 if cfg.min_poles is None else max(cfg.min_poles, cfg.degree + 1)
-    scaled_max_poles = max(min_poles, int(round(cfg.max_poles + 4.0 * b)))
-    base_msf = float(np.clip(cfg.min_spacing_fraction, 0.0, 0.50))
-    if b < 0.0:
-        scaled_msf = base_msf + (-b) * max(0.0, 0.50 - base_msf)
-    else:
-        msf_floor = min(base_msf, 0.15)
-        scaled_msf = base_msf - b * (base_msf - msf_floor)
-
     return replace(
         cfg,
         target_max_ppm=cfg.target_max_ppm * target_scale,
         target_rms_ppm=cfg.target_rms_ppm * target_scale,
-        max_poles=scaled_max_poles,
-        noise_max_multiplier=cfg.noise_max_multiplier * noise_scale,
-        noise_rms_multiplier=cfg.noise_rms_multiplier * noise_scale,
-        min_relative_improvement=cfg.min_relative_improvement * noise_scale,
-        aft_turn_prominence=cfg.aft_turn_prominence * (1.8 ** b),
-        max_tv_jump_ratio=1.0 + max(0.05, (cfg.max_tv_jump_ratio - 1.0) * guard_excess_scale),
-        max_tv_jump_with_turns_ratio=1.0
-        + max(0.05, (cfg.max_tv_jump_with_turns_ratio - 1.0) * guard_excess_scale),
-        max_extra_turns_tv_ratio=1.0
-        + max(0.05, (cfg.max_extra_turns_tv_ratio - 1.0) * guard_excess_scale),
-        guard_min_rms_drop=min(0.60, cfg.guard_min_rms_drop * (1.7 ** (-b))),
-        max_te_curvature_jump=1.0
-        + max(0.25, (cfg.max_te_curvature_jump - 1.0) * guard_excess_scale),
-        max_fwd_asinh_excess_tv=cfg.max_fwd_asinh_excess_tv * (2.5 ** b),
-        fwd_asinh_min_jump=cfg.fwd_asinh_min_jump * (2.0 ** b),
-        min_spacing_fraction=float(np.clip(scaled_msf, 0.0, 0.50)),
-    )
-
-
-def auto_fit_config_for_pso(
-    base: AutoFitConfig | None = None,
-    *,
-    max_pole_span: float = 0.34,
-    x_spacing_reg_weight: float = 0.20,
-    min_spacing_fraction: float = 0.25,
-) -> AutoFitConfig:
-    """Return an AutoFitConfig tuned for fixed-x PSO optimization seeds.
-
-    Leaves the default CAD AutoFitConfig untouched while adding gentle Marsden
-    x-logit regularization and a maximum chordwise control-point span cap so
-    fixed-x optimizers retain mid-chord shaping authority.
-    """
-    cfg = base or AutoFitConfig()
-    return replace(
-        cfg,
-        min_spacing_fraction=float(np.clip(min_spacing_fraction, 0.0, 0.50)),
-        x_spacing_reg_weight=float(max(0.0, x_spacing_reg_weight)),
-        max_pole_span=float(max_pole_span) if max_pole_span is not None else None,
+        aft_turn_prominence=cfg.aft_turn_prominence * (2.5 ** b),
+        guard_min_rms_drop=min(0.60, cfg.guard_min_rms_drop * (2.1 ** (-b))),
+        max_fwd_slope_rebound=cfg.max_fwd_slope_rebound * (6.0 ** b),
     )
 
 
@@ -265,39 +222,21 @@ def _curvature_degraded_sides(
     incremented_sides: tuple[bool, bool],
     eff_max: tuple[float, float],
     cfg: AutoFitConfig,
+    *,
+    min_fwd_slope_seen: tuple[float, float] | None = None,
 ) -> tuple[bool, bool]:
     """Return per-side flags where extra poles introduced spurious curvature oscillations."""
     deg = [False, False]
     guard_cap = cfg.guard_max_ref_multiplier * cfg.target_max_ppm
 
-    # Forward-zone (leading edge) scale-invariant non-monotonicity check across both
-    # surfaces (G2/G3 nose coupling links upper and lower near x = 0).
-    for side in (0, 1):
-        prev_s = prev_diag["per_side"][side]
-        curr_s = curr_diag["per_side"][side]
-        prev_fwd = prev_s.get("fwd_asinh_excess_tv", 0.0)
-        curr_fwd = curr_s.get("fwd_asinh_excess_tv", 0.0)
-        if curr_fwd > cfg.max_fwd_asinh_excess_tv and curr_fwd > prev_fwd + cfg.fwd_asinh_min_jump:
-            prev_err = max(prev_s["coherent_max_ppm"], prev_s["rms_ppm"])
-            curr_err = max(curr_s["coherent_max_ppm"], curr_s["rms_ppm"])
-            rel_drop = (prev_err - curr_err) / max(prev_err, 1e-9)
-            exempt = prev_s["coherent_max_ppm"] > 2.5 * eff_max[side] and rel_drop >= 0.35
-            if not exempt and eff_max[side] > guard_cap:
-                exempt = (
-                    prev_s["coherent_max_ppm"] > 2.5 * guard_cap
-                    and rel_drop >= 0.35
-                    and curr_fwd <= 1.2
-                )
-            if not exempt:
-                if incremented_sides[side]:
-                    deg[side] = True
-                else:
-                    deg[0] = deg[0] or incremented_sides[0]
-                    deg[1] = deg[1] or incremented_sides[1]
+    def _flag_side(side: int) -> None:
+        if incremented_sides[side]:
+            deg[side] = True
+        else:
+            deg[0] = deg[0] or incremented_sides[0]
+            deg[1] = deg[1] or incremented_sides[1]
 
     for side in (0, 1):
-        if not incremented_sides[side]:
-            continue
         prev_s = prev_diag["per_side"][side]
         curr_s = curr_diag["per_side"][side]
         prev_err = max(prev_s["coherent_max_ppm"], prev_s["rms_ppm"])
@@ -305,39 +244,47 @@ def _curvature_degraded_sides(
         rel_drop = (prev_err - curr_err) / max(prev_err, 1e-9)
         rms_drop = (prev_s["rms_ppm"] - curr_s["rms_ppm"]) / max(prev_s["rms_ppm"], 1e-9)
 
-        # Do not block refinement when the previous curve is still far off-shape (> 2.5x target,
-        # capped at guard_cap on coarse/noisy grids) and the extra pole makes genuine progress,
-        # unless curvature literally explodes.
-        tv_ratio = curr_s["aft_curvature_tv"] / max(prev_s["aft_curvature_tv"], 0.25)
-        extra_turns_005 = curr_s["aft_turns_005"] - prev_s["aft_turns_005"]
-        te_k_ratio = curr_s["te_curvature_max"] / max(prev_s["te_curvature_max"], 1.0)
-        ref_target = min(eff_max[side], guard_cap)
-
-        if prev_s["coherent_max_ppm"] > 2.5 * ref_target and rel_drop >= 0.20:
-            if tv_ratio <= 6.0 or curr_s["aft_curvature_tv"] <= 60.0:
+        # Forward-zone curvature-slope rebound check across both surfaces
+        # (G2/G3 nose coupling links upper and lower near x = 0).
+        base_slope = prev_s.get("fwd_slope_rebound", 0.0)
+        if min_fwd_slope_seen is not None:
+            base_slope = min(base_slope, min_fwd_slope_seen[side])
+        curr_slope = curr_s.get("fwd_slope_rebound", 0.0)
+        if curr_slope > base_slope + cfg.max_fwd_slope_rebound:
+            if not (prev_s["coherent_max_ppm"] > 2.5 * eff_max[side] and rel_drop >= 0.35):
+                _flag_side(side)
                 continue
 
-        if tv_ratio > 4.0 and curr_s["aft_curvature_tv"] > 40.0:
-            deg[side] = True
+        # Aft-zone prominent-turn guard.
+        extra_turns = curr_s["aft_turns_005"] - prev_s["aft_turns_005"]
+        if extra_turns < 2:
             continue
 
-        if rel_drop < 0.35:
-            if tv_ratio > cfg.max_tv_jump_ratio and extra_turns_005 >= 1:
-                deg[side] = True
-            elif (
-                tv_ratio > cfg.max_tv_jump_with_turns_ratio
-                and curr_s["aft_turns_005"] >= 2
-                and rms_drop < cfg.guard_min_rms_drop
-            ):
-                deg[side] = True
-            elif (
-                extra_turns_005 >= 2
-                and prev_s["coherent_max_ppm"] <= 2.0 * ref_target
-                and (tv_ratio > cfg.max_extra_turns_tv_ratio or rms_drop < cfg.guard_min_rms_drop)
-            ):
-                deg[side] = True
-            elif te_k_ratio > cfg.max_te_curvature_jump and curr_s["te_curvature_max"] > 5.0:
-                deg[side] = True
+        if not incremented_sides[side]:
+            # G2/G3 nose coupling can transfer ripples to the un-incremented surface.
+            if rms_drop < cfg.guard_min_rms_drop:
+                _flag_side(side)
+            continue
+
+        # Severe turn explosion is never exempt, even when refining from a coarse fit.
+        if extra_turns >= 4 and curr_s["aft_turns_005"] >= 6:
+            _flag_side(side)
+            continue
+
+        # Allow refinement from coarse off-shape curves making real progress.
+        ref_target = min(eff_max[side], guard_cap)
+        if prev_s["coherent_max_ppm"] > 2.5 * ref_target and rel_drop >= 0.20:
+            continue
+
+        if (
+            curr_s["aft_turns_005"] >= 4
+            and prev_s["coherent_max_ppm"] <= 1.5 * ref_target
+        ) or (
+            prev_s["coherent_max_ppm"] <= 2.0 * ref_target
+            and rel_drop < 0.35
+            and rms_drop < cfg.guard_min_rms_drop
+        ):
+            _flag_side(side)
 
     return (deg[0], deg[1])
 
@@ -348,9 +295,48 @@ def _curvature_degraded(
     incremented_sides: tuple[bool, bool],
     eff_max: tuple[float, float],
     cfg: AutoFitConfig,
+    *,
+    min_fwd_slope_seen: tuple[float, float] | None = None,
 ) -> bool:
     """Detect overfitting where extra poles introduce spurious curvature oscillations."""
-    return any(_curvature_degraded_sides(prev_diag, curr_diag, incremented_sides, eff_max, cfg))
+    return any(
+        _curvature_degraded_sides(
+            prev_diag,
+            curr_diag,
+            incremented_sides,
+            eff_max,
+            cfg,
+            min_fwd_slope_seen=min_fwd_slope_seen,
+        )
+    )
+
+
+def _side_improved(prev_s: dict, curr_s: dict, min_relative_improvement: float) -> bool:
+    """Return True if a surface reduced RMS, coherent max, or max error by the threshold."""
+    rms_drop = (prev_s["rms_ppm"] - curr_s["rms_ppm"]) / max(prev_s["rms_ppm"], 1e-9)
+    coh_drop = (prev_s["coherent_max_ppm"] - curr_s["coherent_max_ppm"]) / max(
+        prev_s["coherent_max_ppm"], 1e-9
+    )
+    max_drop = (prev_s["max_ppm"] - curr_s["max_ppm"]) / max(prev_s["max_ppm"], 1e-9)
+    return max(rms_drop, coh_drop, max_drop) >= min_relative_improvement
+
+
+def _active_eval_sides(
+    prev_diag: dict,
+    incremented_sides: tuple[bool, bool],
+    eff_max: tuple[float, float],
+    eff_rms: tuple[float, float],
+) -> tuple[bool, bool]:
+    """Focus stall detection on incremented sides that had not already passed."""
+    prev_passed = (
+        _side_passes(prev_diag["per_side"][0], eff_max[0], eff_rms[0]),
+        _side_passes(prev_diag["per_side"][1], eff_max[1], eff_rms[1]),
+    )
+    eval_sides = (
+        incremented_sides[0] and not prev_passed[0],
+        incremented_sides[1] and not prev_passed[1],
+    )
+    return eval_sides if any(eval_sides) else incremented_sides
 
 
 def _diminishing_returns(
@@ -360,20 +346,334 @@ def _diminishing_returns(
     cfg: AutoFitConfig,
 ) -> bool:
     """Return True if incrementing poles gave negligible positional gain on every bumped side."""
-    improved_any = False
-    for side in (0, 1):
-        if not incremented_sides[side]:
-            continue
-        prev_s = prev_diag["per_side"][side]
-        curr_s = curr_diag["per_side"][side]
-        rms_drop = (prev_s["rms_ppm"] - curr_s["rms_ppm"]) / max(prev_s["rms_ppm"], 1e-9)
-        coh_drop = (prev_s["coherent_max_ppm"] - curr_s["coherent_max_ppm"]) / max(
-            prev_s["coherent_max_ppm"], 1e-9
+    return not any(
+        incremented_sides[side]
+        and _side_improved(
+            prev_diag["per_side"][side], curr_diag["per_side"][side], cfg.min_relative_improvement
         )
-        max_drop = (prev_s["max_ppm"] - curr_s["max_ppm"]) / max(prev_s["max_ppm"], 1e-9)
-        if max(rms_drop, coh_drop, max_drop) >= cfg.min_relative_improvement:
-            improved_any = True
-    return not improved_any
+        for side in (0, 1)
+    )
+
+
+def _can_refine_more(
+    diag: dict,
+    poles: tuple[int, int],
+    frozen: Sequence[bool],
+    cfg: AutoFitConfig,
+    eff_max: tuple[float, float],
+    eff_rms: tuple[float, float],
+) -> bool:
+    """Return True if at least one non-frozen side can add another pole."""
+    n_u, n_l = poles
+    passes_u = _side_passes(diag["per_side"][0], eff_max[0], eff_rms[0])
+    passes_l = _side_passes(diag["per_side"][1], eff_max[1], eff_rms[1])
+    need_u = (not passes_u) and (not frozen[0]) and n_u < cfg.max_poles
+    need_l = (not passes_l) and (not frozen[1]) and n_l < cfg.max_poles
+    if not cfg.allow_asymmetric and (need_u or need_l):
+        need_u = (not frozen[0]) and n_u < cfg.max_poles
+        need_l = (not frozen[1]) and n_l < cfg.max_poles
+    return need_u or need_l
+
+
+def _meaningfully_better(ref_diag: dict, cand_diag: dict, cfg: AutoFitConfig) -> bool:
+    """Return True if cand_diag materially improves over ref_diag without regressing RMS."""
+    if cand_diag["rms_ppm"] > 1.02 * ref_diag["rms_ppm"]:
+        return False
+    rms_drop = (ref_diag["rms_ppm"] - cand_diag["rms_ppm"]) / max(ref_diag["rms_ppm"], 1e-9)
+    coh_drop = (ref_diag["coherent_max_ppm"] - cand_diag["coherent_max_ppm"]) / max(
+        ref_diag["coherent_max_ppm"], 1e-9
+    )
+    max_drop = (ref_diag["max_ppm"] - cand_diag["max_ppm"]) / max(ref_diag["max_ppm"], 1e-9)
+    return max(rms_drop, coh_drop, max_drop) >= cfg.min_relative_improvement
+
+
+def _search_at_poles(
+    data,
+    poles,
+    cfg,
+    eff_max,
+    eff_rms,
+    previous_curves,
+    previous_diag,
+    incremented,
+    *,
+    frozen: tuple[bool, bool] = (False, False),
+    min_fwd_slope_seen: tuple[float, float] | None = None,
+):
+    """Bounded deterministic search before adding geometric degrees of freedom.
+
+    Try the configured spacing first, then relax it. Compare cold Marsden and
+    projected warm starts when necessary. Continue unfinished solves only while
+    their objective is improving; every start shares one per-pole-pair budget.
+    """
+    candidates = []
+    remaining = cfg.max_search_nfev
+    eval_sides = (
+        _active_eval_sides(previous_diag, incremented, eff_max, eff_rms)
+        if previous_diag is not None
+        else incremented
+    )
+    spacing_values = list(dict.fromkeys((
+        cfg.min_spacing_fraction, min(cfg.min_spacing_fraction, 0.15),
+        min(cfg.min_spacing_fraction, 0.05),
+    )))
+    is_single_span = all(p == cfg.degree + 1 for p in poles)
+    stage0_skip_err = 6.0 if is_single_span else 2.5
+
+    def diagnose(curves):
+        return evaluate_fit_diagnostics(
+            curves, data, independent_inversion=False, metric_mode=cfg.residual_mode,
+            fwd_x_min=cfg.fwd_x_min, fwd_x_max=cfg.fwd_x_max,
+            aft_turn_prominence=cfg.aft_turn_prominence,
+        )
+
+    def passes(candidate):
+        diag = candidate["diag"]
+        return _is_geometrically_valid(diag, cfg.continuity) and all(
+            _side_passes(diag["per_side"][s], eff_max[s], eff_rms[s])
+            for s in (0, 1)
+        )
+
+    def safe(candidate):
+        diag = candidate["diag"]
+        if previous_diag is not None and _curvature_degraded(
+            previous_diag,
+            diag,
+            incremented,
+            eff_max,
+            cfg,
+            min_fwd_slope_seen=min_fwd_slope_seen,
+        ):
+            return False
+        # Relaxing a parameter bound must pass the same curvature checks as
+        # increasing complexity. Keep the first valid restrictive fit as reference.
+        reference = next((c for c in candidates
+                          if _is_geometrically_valid(c["diag"], cfg.continuity)), None)
+        return reference is None or reference is candidate or not _curvature_degraded(
+            reference["diag"], diag, (True, True), eff_max, cfg
+        )
+
+    def error_ratio(diag):
+        return max(max(s["rms_ppm"] / eff_rms[i],
+                       s["coherent_max_ppm"] / eff_max[i])
+                   for i, s in enumerate(diag["per_side"]))
+
+    def search_rank(candidate):
+        diag = candidate["diag"]
+        return (not _is_geometrically_valid(diag, cfg.continuity),
+                not safe(candidate), not passes(candidate),
+                error_ratio(diag), diag["rms_ppm"])
+
+    def advance(candidate, allowance):
+        nonlocal remaining
+        model = candidate["model"]
+        z = candidate["info"]["parameters"] if candidate["info"] else model.initial_parameters(
+            warm_curves=candidate["warm_curves"])
+        residual = (
+            model.evaluate_residuals(z)
+            if hasattr(model, "evaluate_residuals")
+            else model.evaluate(z)[0]
+        )
+        old_cost = float(np.dot(residual, residual) / 2.0)
+        curves, info = model.fit(initial_z=z, max_nfev=min(allowance, remaining))
+        remaining -= info["nfev"]
+        candidate["nfev"] += info["nfev"]
+        candidate["solver_calls"] += 1
+        candidate["seconds"] += info["seconds"]
+        candidate.update(curves=curves, info=info, diag=diagnose(curves),
+                         progress=(old_cost - info["cost"]) / max(old_cost, 1e-15))
+
+    def acceptable(candidate):
+        return passes(candidate) and safe(candidate)
+
+    def run_start(spacing, start, seed):
+        model = CompactAirfoilModel(
+            data, poles, degree=cfg.degree, continuity=cfg.continuity,
+            residual_mode=cfg.residual_mode, min_spacing_fraction=spacing,
+        )
+        candidate = dict(model=model, spacing=spacing, start=start,
+                         warm_curves=seed, info=None, nfev=0, seconds=0.0,
+                         solver_calls=0)
+        advance(candidate, cfg.max_nfev)
+        candidates.append(candidate)
+        return candidate
+
+    found = False
+    stage0_need_relaxed = False
+    for spacing_idx, spacing in enumerate(spacing_values):
+        if remaining <= 0:
+            break
+        warm_source = min(candidates, key=search_rank) if candidates else None
+        warm_curves = warm_source["curves"] if warm_source is not None else previous_curves
+        warm_ref_diag = warm_source["diag"] if warm_source is not None else previous_diag
+
+        marsden_cand = run_start(spacing, "marsden", None)
+        if acceptable(marsden_cand):
+            found = True
+            break
+
+        m_valid = _is_geometrically_valid(marsden_cand["diag"], cfg.continuity)
+        m_err = error_ratio(marsden_cand["diag"])
+        if spacing_idx == 0:
+            need_warm = (
+                remaining > 0
+                and warm_curves is not None
+                and (
+                    not m_valid
+                    or not safe(marsden_cand)
+                    or (warm_ref_diag is not None
+                        and marsden_cand["diag"]["rms_ppm"] > 0.98 * warm_ref_diag["rms_ppm"])
+                    or m_err <= 1.8
+                    or (marsden_cand["info"]["status"] == 0 and m_err <= stage0_skip_err)
+                )
+            )
+        else:
+            need_warm = (
+                remaining > 0
+                and warm_curves is not None
+                and (
+                    not m_valid
+                    or not safe(marsden_cand)
+                    or m_err <= 1.8
+                    or (stage0_need_relaxed and (
+                        marsden_cand["info"]["status"] == 0
+                        or (warm_ref_diag is not None
+                            and marsden_cand["diag"]["rms_ppm"] > 0.98 * warm_ref_diag["rms_ppm"])
+                    ))
+                )
+            )
+        if need_warm:
+            warm_cand = run_start(spacing, "warm", warm_curves)
+            if acceptable(warm_cand):
+                found = True
+                break
+
+        stage = [c for c in candidates if c["spacing"] == spacing]
+        valid_stage = [c for c in stage
+                       if _is_geometrically_valid(c["diag"], cfg.continuity)]
+        if spacing_idx == 0 and valid_stage:
+            best_curr = min(valid_stage,
+                            key=lambda c: (error_ratio(c["diag"]), c["diag"]["rms_ppm"]))
+            base_stalled = (
+                previous_diag is not None
+                and any(incremented)
+                and _diminishing_returns(previous_diag, best_curr["diag"], eval_sides, cfg)
+            )
+            stage0_need_relaxed = base_stalled or not _can_refine_more(
+                best_curr["diag"], poles, frozen, cfg, eff_max, eff_rms
+            )
+
+        if not found and spacing_idx + 1 < len(spacing_values) and valid_stage:
+            best_curr = min(valid_stage,
+                            key=lambda c: (error_ratio(c["diag"]), c["diag"]["rms_ppm"]))
+            curr_err = error_ratio(best_curr["diag"])
+            if any(passes(c) and not safe(c) for c in valid_stage):
+                break
+            if spacing_idx == 0 and curr_err > stage0_skip_err and not stage0_need_relaxed:
+                break
+            if spacing_idx >= 1:
+                if all(c["info"]["status"] > 0 for c in stage):
+                    prev_valid = [
+                        c for c in candidates
+                        if c["spacing"] == spacing_values[spacing_idx - 1]
+                        and _is_geometrically_valid(c["diag"], cfg.continuity)
+                    ]
+                    if prev_valid:
+                        best_prev = min(prev_valid,
+                                        key=lambda c: (error_ratio(c["diag"]), c["diag"]["rms_ppm"]))
+                        prev_err = error_ratio(best_prev["diag"])
+                        prev_rms = best_prev["diag"]["rms_ppm"]
+                        err_drop = (prev_err - curr_err) / max(prev_err, 1e-9)
+                        rms_drop = (prev_rms - best_curr["diag"]["rms_ppm"]) / max(prev_rms, 1e-9)
+                        if max(err_drop, rms_drop) < 0.20 or (curr_err > 2.2 and not stage0_need_relaxed):
+                            break
+                elif curr_err > 2.2 and not stage0_need_relaxed:
+                    break
+
+    # More iterations cannot improve a converged local optimum. Allocate the
+    # remainder only to unfinished, still-improving candidates close to passing
+    # or when no further pole refinement is available.
+    while not found and remaining > 0:
+        pending = [
+            c for c in candidates
+            if c["info"]["status"] == 0
+            and c["progress"] >= 0.02
+            and (stage0_need_relaxed or error_ratio(c["diag"]) <= 1.8)
+        ]
+        if not pending:
+            break
+        candidate = min(pending, key=search_rank)
+        advance(candidate, cfg.max_nfev)
+        found = acceptable(candidate)
+
+    def _spacing_pref_key(candidate):
+        diag = candidate["diag"]
+        return (-candidate["spacing"], error_ratio(diag), diag["rms_ppm"])
+
+    acceptable_cands = [c for c in candidates if acceptable(c)]
+    if acceptable_cands:
+        selected = min(acceptable_cands, key=_spacing_pref_key)
+    else:
+        valid_safe = [
+            c for c in candidates
+            if _is_geometrically_valid(c["diag"], cfg.continuity) and safe(c)
+        ]
+        if valid_safe:
+            base = min(valid_safe, key=_spacing_pref_key)
+            base_stalled = (
+                previous_diag is not None
+                and any(incremented)
+                and _diminishing_returns(previous_diag, base["diag"], eval_sides, cfg)
+            )
+            can_refine = _can_refine_more(base["diag"], poles, frozen, cfg, eff_max, eff_rms)
+
+            def _best_relaxed():
+                best_err = min(
+                    valid_safe,
+                    key=lambda c: (error_ratio(c["diag"]), c["diag"]["rms_ppm"], -c["spacing"]),
+                )
+                if best_err is not base and _meaningfully_better(
+                    base["diag"], best_err["diag"], cfg
+                ):
+                    qualifying = [
+                        c for c in valid_safe
+                        if _meaningfully_better(base["diag"], c["diag"], cfg)
+                        and not _meaningfully_better(c["diag"], best_err["diag"], cfg)
+                    ]
+                    return min(qualifying or [best_err], key=_spacing_pref_key)
+                return base
+
+            if base_stalled:
+                breaking = [
+                    c for c in valid_safe
+                    if not _diminishing_returns(previous_diag, c["diag"], eval_sides, cfg)
+                ]
+                if breaking:
+                    selected = min(breaking, key=_spacing_pref_key)
+                elif not can_refine:
+                    selected = _best_relaxed()
+                else:
+                    selected = base
+            elif not can_refine:
+                selected = _best_relaxed()
+            else:
+                selected = base
+        else:
+            selected = min(candidates, key=search_rank)
+
+    attempts = [dict(min_spacing_fraction=c["spacing"], initialization=c["start"],
+                     nfev=c["nfev"], seconds=c["seconds"],
+                     solver_calls=c["solver_calls"],
+                     solver_success=c["info"]["success"],
+                     rms_ppm=c["diag"]["rms_ppm"], max_ppm=c["diag"]["max_ppm"],
+                     passed_target=passes(c), curvature_safe=safe(c),
+                     selected=c is selected) for c in candidates]
+    info = dict(selected["info"],
+                nfev=cfg.max_search_nfev - remaining,
+                seconds=sum(c["seconds"] for c in candidates),
+                min_spacing_fraction=selected["spacing"],
+                initialization=selected["start"], attempts=attempts)
+    return selected["curves"], info, selected["diag"]
 
 
 def auto_fit_airfoil(
@@ -409,54 +709,30 @@ def auto_fit_airfoil(
     stall_count = 0
     frozen = [False, False]
     hit_guard = False
+    min_fwd_slope_seen = [float("inf"), float("inf")]
+
+    def _record_best(new_curves, new_diag, new_poles):
+        nonlocal best_curves, best_diag, best_poles
+        best_curves, best_diag, best_poles = new_curves, new_diag, new_poles
+        for side in (0, 1):
+            min_fwd_slope_seen[side] = min(
+                min_fwd_slope_seen[side], new_diag["per_side"][side].get("fwd_slope_rebound", 0.0)
+            )
 
     while True:
-        model = CompactAirfoilModel(
-            data,
-            (n_u, n_l),
-            degree=cfg.degree,
-            continuity=cfg.continuity,
-            residual_mode=cfg.residual_mode,
-            min_spacing_fraction=cfg.min_spacing_fraction,
-            x_spacing_reg_weight=cfg.x_spacing_reg_weight,
+        fwd_slope_seen_arg = (
+            None if best_diag is None else (min_fwd_slope_seen[0], min_fwd_slope_seen[1])
         )
-        curves, info = model.fit(warm_curves=None, max_nfev=cfg.max_nfev)
-        diag = evaluate_fit_diagnostics(
-            curves,
-            data,
-            independent_inversion=False,
-            metric_mode=cfg.residual_mode,
-            fwd_x_min=cfg.fwd_x_min,
-            fwd_x_max=cfg.fwd_x_max,
-            aft_turn_prominence=cfg.aft_turn_prominence,
+        curves, info, diag = _search_at_poles(
+            data, (n_u, n_l), cfg, eff_max, eff_rms,
+            best_curves, best_diag, prev_incremented,
+            frozen=tuple(frozen),
+            min_fwd_slope_seen=fwd_slope_seen_arg,
         )
-
-        # If fresh Marsden init landed worse than previous best, retry from warm_curves
-        if (
-            best_curves is not None
-            and best_diag is not None
-            and diag["rms_ppm"] > 0.98 * best_diag["rms_ppm"]
-        ):
-            warm_curves_out, warm_info = model.fit(warm_curves=best_curves, max_nfev=cfg.max_nfev)
-            warm_diag = evaluate_fit_diagnostics(
-                warm_curves_out,
-                data,
-                independent_inversion=False,
-                metric_mode=cfg.residual_mode,
-                fwd_x_min=cfg.fwd_x_min,
-                fwd_x_max=cfg.fwd_x_max,
-                aft_turn_prominence=cfg.aft_turn_prominence,
-            )
-            if warm_diag["rms_ppm"] < diag["rms_ppm"]:
-                curves, info, diag = warm_curves_out, warm_info, warm_diag
 
         valid = _is_geometrically_valid(diag, cfg.continuity)
-        span_u = float(np.max(np.diff(curves[0].c[1:, 0])))
-        span_l = float(np.max(np.diff(curves[1].c[1:, 0])))
-        span_ok_u = cfg.max_pole_span is None or span_u <= cfg.max_pole_span
-        span_ok_l = cfg.max_pole_span is None or span_l <= cfg.max_pole_span
-        passes_u = _side_passes(diag["per_side"][0], eff_max[0], eff_rms[0]) and span_ok_u
-        passes_l = _side_passes(diag["per_side"][1], eff_max[1], eff_rms[1]) and span_ok_l
+        passes_u = _side_passes(diag["per_side"][0], eff_max[0], eff_rms[0])
+        passes_l = _side_passes(diag["per_side"][1], eff_max[1], eff_rms[1])
         passes_both = valid and passes_u and passes_l
 
         step_record = {
@@ -472,13 +748,16 @@ def auto_fit_airfoil(
                 diag["per_side"][0]["aft_turns_005"],
                 diag["per_side"][1]["aft_turns_005"],
             ],
-            "per_side_tv": [
-                diag["per_side"][0]["aft_curvature_tv"],
-                diag["per_side"][1]["aft_curvature_tv"],
+            "per_side_fwd_slope": [
+                diag["per_side"][0].get("fwd_slope_rebound", 0.0),
+                diag["per_side"][1].get("fwd_slope_rebound", 0.0),
             ],
             "min_thickness": diag["min_thickness"],
             "nfev": info["nfev"],
             "seconds": info["seconds"],
+            "search": info["attempts"],
+            "min_spacing_fraction": info["min_spacing_fraction"],
+            "initialization": info["initialization"],
             "decision": "",
         }
 
@@ -497,7 +776,14 @@ def auto_fit_airfoil(
             continue
 
         if best_diag is not None and any(prev_incremented):
-            deg_u, deg_l = _curvature_degraded_sides(best_diag, diag, prev_incremented, eff_max, cfg)
+            deg_u, deg_l = _curvature_degraded_sides(
+                best_diag,
+                diag,
+                prev_incremented,
+                eff_max,
+                cfg,
+                min_fwd_slope_seen=fwd_slope_seen_arg,
+            )
             if deg_u or deg_l:
                 hit_guard = True
                 # When both surfaces were incremented together and only one surface degraded,
@@ -527,8 +813,8 @@ def auto_fit_airfoil(
                 status = "curvature_guard"
                 break
 
-            span_violated = (not span_ok_u) or (not span_ok_l)
-            if not passes_both and not span_violated and _diminishing_returns(best_diag, diag, prev_incremented, cfg):
+            eval_sides = _active_eval_sides(best_diag, prev_incremented, eff_max, eff_rms)
+            if not passes_both and _diminishing_returns(best_diag, diag, eval_sides, cfg):
                 # If a single-side asymmetric bump stalled, the other surface may be
                 # pinning the shared G2/G3 leading edge. Try bumping the other side once.
                 single_side = prev_incremented[0] != prev_incremented[1]
@@ -550,54 +836,32 @@ def auto_fit_airfoil(
                 # If error is still well above target & noise floor, allow one patience step
                 # (sometimes an odd/even knot parity unlocks a sharp mid/aft feature).
                 still_systematic = any(
-                    prev_incremented[s] and diag["per_side"][s]["coherent_max_ppm"] > 2.0 * eff_max[s]
+                    eval_sides[s] and diag["per_side"][s]["coherent_max_ppm"] > 2.0 * eff_max[s]
                     for s in (0, 1)
                 )
                 if still_systematic and stall_count == 0 and (
                     (not frozen[0] and n_u < cfg.max_poles) or (not frozen[1] and n_l < cfg.max_poles)
                 ):
                     stall_count += 1
-                    # Keep best_curves if strictly better, otherwise advance
                     if diag["rms_ppm"] < best_diag["rms_ppm"]:
-                        best_curves, best_diag, best_poles = curves, diag, (n_u, n_l)
+                        _record_best(curves, diag, (n_u, n_l))
                 else:
                     step_record["decision"] = "stopped_diminishing_returns"
                     history.append(step_record)
-                    status = "curvature_guard" if hit_guard else "noise_floor"
+                    search_hit_guard = any(
+                        a["passed_target"] and not a["curvature_safe"]
+                        for a in info.get("attempts", [])
+                    )
+                    status = "curvature_guard" if (hit_guard or search_hit_guard) else "noise_floor"
                     break
             else:
-                if any(frozen) and not passes_both:
-                    frozen_pulled = (
-                        diag["rms_ppm"] > best_diag["rms_ppm"]
-                        or any(
-                            frozen[s]
-                            and (
-                                diag["per_side"][s]["max_ppm"]
-                                > max(eff_max[s], 1.05 * best_diag["max_ppm"])
-                                or diag["per_side"][s]["rms_ppm"]
-                                > max(eff_rms[s], 1.10 * best_diag["per_side"][s]["rms_ppm"])
-                            )
-                            for s in (0, 1)
-                        )
-                    )
-                    if frozen_pulled:
-                        step_record["decision"] = "rejected_frozen_side_pull"
-                        history.append(step_record)
-                        status = "curvature_guard"
-                        break
                 stall_count = 0
-                best_curves = curves
-                best_diag = diag
-                best_poles = (n_u, n_l)
+                _record_best(curves, diag, (n_u, n_l))
         else:
-            best_curves = curves
-            best_diag = diag
-            best_poles = (n_u, n_l)
+            _record_best(curves, diag, (n_u, n_l))
 
         if passes_both:
-            best_curves = curves
-            best_diag = diag
-            best_poles = (n_u, n_l)
+            _record_best(curves, diag, (n_u, n_l))
             step_record["decision"] = "accepted_target_met"
             history.append(step_record)
             status = "converged"
@@ -610,9 +874,13 @@ def auto_fit_airfoil(
             need_l = (not frozen[1]) and n_l < cfg.max_poles
 
         if not need_u and not need_l:
-            step_record["decision"] = "frozen_or_max_poles_reached" if hit_guard else "max_poles_reached"
+            if hit_guard:
+                step_record["decision"] = "frozen_or_max_poles_reached"
+                status = "curvature_guard"
+            else:
+                step_record["decision"] = "max_poles_reached"
+                status = "max_poles_reached"
             history.append(step_record)
-            status = "curvature_guard" if hit_guard else "max_poles_reached"
             break
 
         step_record["decision"] = f"refine({'U' if need_u else ''}{'L' if need_l else ''})"
@@ -623,21 +891,13 @@ def auto_fit_airfoil(
 
     if best_curves is not None:
         final_diag = evaluate_fit_diagnostics(
-            best_curves, data, independent_inversion=True, metric_mode=cfg.residual_mode
+            best_curves, data, independent_inversion=True, metric_mode=cfg.residual_mode,
+            fwd_x_min=cfg.fwd_x_min, fwd_x_max=cfg.fwd_x_max,
+            aft_turn_prominence=cfg.aft_turn_prominence,
         )
         final_valid = _is_geometrically_valid(final_diag, cfg.continuity)
-        final_span_ok_u = (
-            cfg.max_pole_span is None
-            or float(np.max(np.diff(best_curves[0].c[1:, 0]))) <= cfg.max_pole_span
-        )
-        final_span_ok_l = (
-            cfg.max_pole_span is None
-            or float(np.max(np.diff(best_curves[1].c[1:, 0]))) <= cfg.max_pole_span
-        )
         final_passed = (
             final_valid
-            and final_span_ok_u
-            and final_span_ok_l
             and _side_passes(final_diag["per_side"][0], eff_max[0], eff_rms[0])
             and _side_passes(final_diag["per_side"][1], eff_max[1], eff_rms[1])
         )

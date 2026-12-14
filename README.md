@@ -99,9 +99,9 @@ smoothing-weight slider:
   shared leading edge).
 - **Automatic stopping**: stops when both surfaces meet the target, reach the
   auto-estimated input coordinate noise floor, or trigger a curvature guard
-  (including per-surface guard freezing when `allow_asymmetric=True` and the
-  scale-invariant forward-zone $\operatorname{asinh}(\kappa)$ non-monotonicity
-  check `fwd_asinh_excess_tv`).
+  (including per-surface guard freezing when `allow_asymmetric=True` via the
+  forward-zone curvature-slope rebound check `fwd_slope_rebound` and the aft
+  prominent-turn guard `aft_turns_005`).
 
 ### `AutoFitConfig` and `config.py`
 
@@ -114,17 +114,59 @@ via `AutoFitConfig`:
 | --- | ---: | --- |
 | `degree` / `continuity` | `5` / `3` | B-spline degree (`>= 3`) and LE continuity (`2` or `3`) |
 | `target_max_ppm` / `target_rms_ppm` | `100.0` / `25.0` | Normal-distance accuracy targets (ppm of chord) |
-| `min_poles` / `max_poles` | `None` / `12` | Starting (`degree + 1`) and maximum poles per surface |
+| `min_poles` / `max_poles` | `None` / `15` | Starting (`degree + 1`) and maximum poles per surface |
 | `allow_asymmetric` | `True` | Independent upper/lower pole counts and per-side guard freezing |
 | `noise_max_multiplier` / `noise_rms_multiplier` | `3.5` / `1.25` | Noise-floor relaxation multipliers |
-| `min_relative_improvement` | `0.12` | Diminishing-returns stopping threshold |
-| `aft_turn_prominence` | `0.05` | Prominence threshold for aft curvature turns |
-| `max_tv_jump_ratio` / `max_tv_jump_with_turns_ratio` | `1.65` / `1.30` | Aft curvature total-variation jump guards |
-| `max_extra_turns_tv_ratio` / `guard_min_rms_drop` | `1.25` / `0.25` | Reversal-vs-oscillation thresholds |
-| `max_te_curvature_jump` | `3.0` | Trailing-edge curvature spike guard |
+| `min_relative_improvement` | `0.15` | Diminishing-returns stopping threshold |
+| `aft_turn_prominence` | `0.035` | Prominence threshold for aft curvature turns (`aft_turns_005`) |
+| `guard_min_rms_drop` | `0.32` | Minimum RMS drop required to accept extra aft curvature turns |
 | `guard_max_ref_multiplier` | `4.0` | Coarse-grid cap (`multiplier * target_max_ppm`) on off-shape guard reference |
-| `fwd_x_min` / `fwd_x_max` | `0.0005` / `0.15` | Forward-zone chord interval for $\operatorname{asinh}(\kappa)$ guard |
-| `max_fwd_asinh_excess_tv` / `fwd_asinh_min_jump` | `0.20` / `0.15` | Forward-zone curvature dent guard |
+| `fwd_x_min` / `fwd_x_max` | `0.0005` / `0.15` | Forward-zone chord interval for curvature-slope rebound guard |
+| `max_fwd_slope_rebound` | `0.50` | Maximum allowed increase in `fwd_slope_rebound` over baseline |
+| `min_spacing_fraction` | `0.4` | Starting spacing floor, relative to Marsden reference intervals |
+| `max_nfev` | `300` | Maximum solver evaluations per call (also continuation chunk size) |
+| `max_search_nfev` | `1200` | Shared solver-evaluation budget per attempted pole pair |
+
+### Quality bias and input noise
+
+`auto_fit_config_for_bias(bias, base=None)` adjusts geometric tolerances and
+curvature guards between Smooth (`-1`) and Accurate (`+1`). It preserves the
+noise multipliers, minimum spacing, pole limit, solver budgets and
+`min_relative_improvement`. These describe the data or numerical search, not
+the requested quality tradeoff.
+
+The effective tolerance per surface remains
+`max(target_ppm, noise_multiplier * estimated_sigma_ppm)`. In particular,
+requesting higher accuracy cannot lower the input-noise floor. Existing explicit
+noise-multiplier overrides in `AutoFitConfig` are respected.
+
+### Automatic numerical search
+
+At each pole count, `auto_fit_airfoil` runs a deterministic spacing/start search
+before increasing complexity. The configured spacing is tried
+first, followed by floors of at most `0.15` and `0.05`. Cold Marsden starts and
+projected warm starts compete using the same positional and curvature criteria.
+An acceptable candidate stops the search early. Unfinished solver runs can
+continue from their actual parameter vectors while their objective improves by
+at least 2% per chunk, within the shared `max_search_nfev` budget. Converged
+local optima are not repeatedly restarted with a larger iteration allowance.
+
+Relaxed spacing floors (`0.15`, `0.05`) are adopted only when they satisfy the
+fit target and curvature guards at the current pole count (or materially
+improve a stalled / non-refinable candidate). If no candidate at a
+pole count meets the target, `min_spacing_fraction` is retained as the
+intermediate refinement baseline for warm-starting and curvature checks, and
+coarse steps that are far from the target skip futile spacing relaxation.
+
+Every attempted pole pair records a `search` list in `result.history`, including
+spacing, initialization, total solver evaluations, solver-call count, errors,
+target/curvature checks, and the selected candidate. The step's `nfev` and
+`seconds` include all search attempts, not just the selected solve. A solver
+need not reach its numerical convergence criterion if the geometric quality
+target is already met.
+
+For PSO optimization seeds, use `convert_for_pso` / `refine_curve_for_pso` after
+fitting to insert knots cleanly without altering the fitted geometry.
 
 ### `AutoFitResult`
 

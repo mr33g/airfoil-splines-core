@@ -21,9 +21,26 @@ from typing import Sequence
 
 import numpy as np
 from scipy.interpolate import BSpline
+try:
+    from scipy.interpolate import _dierckx as _scipy_dierckx
+except ImportError:  # pragma: no cover
+    _scipy_dierckx = None
 from scipy.optimize import least_squares
 
 from ..bspline_helper import create_knot_vector
+
+
+def _eval_spline(
+    t: np.ndarray,
+    c: np.ndarray,
+    k: int,
+    u: np.ndarray,
+    nu: int = 0,
+) -> np.ndarray:
+    """Evaluate a clamped B-spline via C backend without BSpline wrapper overhead."""
+    if _scipy_dierckx is not None:
+        return _scipy_dierckx.evaluate_spline(t, c, k, u, nu, True)
+    return BSpline(t, c, k)(u, nu=nu)
 
 
 def invert_x_bisection(curve: BSpline, x: np.ndarray, iters: int = 52) -> np.ndarray:
@@ -97,6 +114,155 @@ def invert_x(
     return u
 
 
+def _invert_x_and_y_raw(
+    t: np.ndarray,
+    cp: np.ndarray,
+    k: int,
+    x_arr: np.ndarray,
+    initial_u: np.ndarray | None = None,
+    *,
+    tol: float = 1e-8,
+    iters: int = 16,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fast safeguarded Newton inversion returning (u, y(u)) for monotone x(u)."""
+    x_start = float(cp[0, 0])
+    x_end = float(cp[-1, 0])
+    if x_end <= x_start or np.any(np.diff(cp[:, 0]) < -1e-14):
+        curve = BSpline(t, cp, k)
+        u = invert_x_bisection(curve, x_arr)
+        return u, curve(u)[:, 1]
+
+    if initial_u is not None and len(initial_u) == len(x_arr):
+        u = np.clip(np.asarray(initial_u, dtype=float).copy(), 0.0, 1.0)
+    else:
+        u = np.sqrt(np.clip((x_arr - x_start) / (x_end - x_start), 0.0, 1.0))
+
+    lo = np.zeros(len(x_arr), dtype=float)
+    hi = np.ones(len(x_arr), dtype=float)
+    active = (x_arr > x_start) & (x_arr < x_end)
+
+    for _ in range(iters):
+        ix = np.flatnonzero(active)
+        if not len(ix):
+            break
+        uu = u[ix]
+        pt = _eval_spline(t, cp, k, uu, 0)
+        f = pt[:, 0] - x_arr[ix]
+        d = _eval_spline(t, cp, k, uu, 1)[:, 0]
+        lo[ix] = np.where(f < 0.0, uu, lo[ix])
+        hi[ix] = np.where(f >= 0.0, uu, hi[ix])
+        step = np.divide(f, d, out=np.full_like(f, np.inf), where=d > 0.0)
+        new = uu - step
+        done = (np.abs(f) <= 1e-11) | (np.isfinite(step) & (np.abs(step) <= tol))
+        safe = np.isfinite(new) & (new > lo[ix]) & (new < hi[ix])
+        u[ix] = np.clip(np.where(safe | done, new, 0.5 * (lo[ix] + hi[ix])), 0.0, 1.0)
+        active[ix[done]] = False
+
+    ix = np.flatnonzero(active)
+    if len(ix):
+        ll = lo[ix]
+        hh = hi[ix]
+        for _ in range(36):
+            mid = 0.5 * (ll + hh)
+            left = _eval_spline(t, cp, k, mid, 0)[:, 0] < x_arr[ix]
+            ll = np.where(left, mid, ll)
+            hh = np.where(left, hh, mid)
+        u[ix] = 0.5 * (ll + hh)
+
+    u[x_arr <= x_start] = 0.0
+    u[x_arr >= x_end] = 1.0
+    y = _eval_spline(t, cp, k, u, 0)[:, 1]
+    return u, y
+
+
+def _project_closest_u_raw(
+    t: np.ndarray,
+    cp: np.ndarray,
+    k: int,
+    pts: np.ndarray,
+    initial_u: np.ndarray,
+    *,
+    endpoints: tuple[np.ndarray, np.ndarray],
+    tol: float = 1e-9,
+    iters: int = 25,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Closest-point Newton projection returning (u, r(u), r'(u))."""
+    u = np.clip(np.asarray(initial_u, dtype=float).copy(), 0.0, 1.0)
+    n_pts = len(pts)
+    active = np.ones(n_pts, dtype=bool)
+    c0, c1 = endpoints
+    at_start = ((pts[:, 0] - float(c0[0])) ** 2 + (pts[:, 1] - float(c0[1])) ** 2) <= 1e-24
+    at_end = ((pts[:, 0] - float(c1[0])) ** 2 + (pts[:, 1] - float(c1[1])) ** 2) <= 1e-24
+    u[at_start] = 0.0
+    u[at_end] = 1.0
+    active[at_start | at_end] = False
+
+    for _ in range(iters):
+        ix = np.flatnonzero(active)
+        if not len(ix):
+            break
+        uu = u[ix]
+        pp = pts[ix]
+        r = _eval_spline(t, cp, k, uu, 0)
+        d1 = _eval_spline(t, cp, k, uu, 1)
+        d2 = _eval_spline(t, cp, k, uu, 2)
+        diff = r - pp
+        g = diff[:, 0] * d1[:, 0] + diff[:, 1] * d1[:, 1]
+        v2 = d1[:, 0] * d1[:, 0] + d1[:, 1] * d1[:, 1]
+        gp = v2 + diff[:, 0] * d2[:, 0] + diff[:, 1] * d2[:, 1]
+        denom = np.where(gp > 0.25 * v2, gp, np.maximum(v2, 1e-24))
+        step = np.clip(g / denom, -0.25, 0.25)
+
+        at_lo_opt = (uu <= 0.0) & (g >= 0.0)
+        at_hi_opt = (uu >= 1.0) & (g <= 0.0)
+        done = (
+            at_lo_opt
+            | at_hi_opt
+            | (np.abs(step) <= tol)
+            | (np.abs(g) <= tol * np.sqrt(np.maximum(v2, 1e-24)))
+        )
+
+        u_try = np.clip(uu - step, 0.0, 1.0)
+        need_check = (~done) & (np.abs(step) > 5e-4)
+        if np.any(need_check):
+            c_idx = np.flatnonzero(need_check)
+            dist2 = diff[:, 0] * diff[:, 0] + diff[:, 1] * diff[:, 1]
+            d_try = _eval_spline(t, cp, k, u_try[c_idx], 0) - pp[c_idx]
+            dist2_try = d_try[:, 0] * d_try[:, 0] + d_try[:, 1] * d_try[:, 1]
+            bad_local = dist2_try > dist2[c_idx] + 1e-24
+            if np.any(bad_local):
+                b_idx = c_idx[bad_local]
+                s_b = step[b_idx].copy()
+                u_b = uu[b_idx]
+                p_b = pp[b_idx]
+                d2_b = dist2[b_idx]
+                for _bt in range(10):
+                    s_b *= 0.5
+                    cand = np.clip(u_b - s_b, 0.0, 1.0)
+                    dc = _eval_spline(t, cp, k, cand, 0) - p_b
+                    d2_cand = dc[:, 0] * dc[:, 0] + dc[:, 1] * dc[:, 1]
+                    improved = d2_cand <= d2_b + 1e-24
+                    u_try[b_idx[improved]] = cand[improved]
+                    still = ~improved
+                    if not np.any(still):
+                        break
+                    b_idx = b_idx[still]
+                    s_b = s_b[still]
+                    u_b = u_b[still]
+                    p_b = p_b[still]
+                    d2_b = d2_b[still]
+                else:
+                    u_try[b_idx] = u_b
+                    done[b_idx] = True
+
+        u[ix] = np.where(done, uu, u_try)
+        active[ix[done]] = False
+
+    r_final = _eval_spline(t, cp, k, u, 0)
+    d1_final = _eval_spline(t, cp, k, u, 1)
+    return u, r_final, d1_final
+
+
 def project_closest_u(
     curve: BSpline,
     points: np.ndarray,
@@ -116,81 +282,24 @@ def project_closest_u(
         return np.zeros(0, dtype=float)
 
     if initial_u is not None and len(initial_u) == n_pts:
-        u = np.clip(np.asarray(initial_u, dtype=float).copy(), 0.0, 1.0)
+        u0 = np.clip(np.asarray(initial_u, dtype=float), 0.0, 1.0)
     else:
-        u = invert_x(curve, pts[:, 0])
+        u0 = invert_x(curve, pts[:, 0])
 
-    # Endpoints are fixed to u=0 and u=1 when matching curve endpoints
-    active = np.ones(n_pts, dtype=bool)
-    c0 = curve(0.0)
-    c1 = curve(1.0)
-    at_start = np.sum((pts - c0) ** 2, axis=1) <= 1e-24
-    at_end = np.sum((pts - c1) ** 2, axis=1) <= 1e-24
-    u[at_start] = 0.0
-    u[at_end] = 1.0
-    active[at_start | at_end] = False
-
-    tol = 1e-13
-    for _ in range(iters):
-        ix = np.flatnonzero(active)
-        if not len(ix):
-            break
-        uu = u[ix]
-        pp = pts[ix]
-        r = curve(uu)
-        d1 = curve(uu, nu=1)
-        d2 = curve(uu, nu=2)
-        diff = r - pp
-        dist2 = np.sum(diff * diff, axis=1)
-        g = np.sum(diff * d1, axis=1)
-        v2 = np.sum(d1 * d1, axis=1)
-        gp = v2 + np.sum(diff * d2, axis=1)
-        # Positive-definite curvature safeguard
-        denom = np.where(gp > 0.25 * v2, gp, np.maximum(v2, 1e-24))
-        step = g / denom
-        # Clamp single step to avoid jumping across spans
-        step = np.clip(step, -0.25, 0.25)
-
-        # Check convergence (interior optimality or clamped boundary optimality)
-        at_lo_opt = (uu <= 0.0) & (g >= 0.0)
-        at_hi_opt = (uu >= 1.0) & (g <= 0.0)
-        done = at_lo_opt | at_hi_opt | (np.abs(step) <= tol) | (np.abs(g) <= tol * np.sqrt(np.maximum(v2, 1e-24)))
-
-        u_try = np.clip(uu - step, 0.0, 1.0)
-        # Only run backtracking check when step is non-tiny (avoid extra BSpline call in quadratic regime)
-        need_check = (~done) & (np.abs(step) > 5e-4)
-        if np.any(need_check):
-            c_idx = np.flatnonzero(need_check)
-            r_try = curve(u_try[c_idx])
-            dist2_try = np.sum((r_try - pp[c_idx]) ** 2, axis=1)
-            bad_local = dist2_try > dist2[c_idx] + 1e-24
-            if np.any(bad_local):
-                b_idx = c_idx[bad_local]
-                s_b = step[b_idx].copy()
-                u_b = uu[b_idx]
-                p_b = pp[b_idx]
-                d2_b = dist2[b_idx]
-                for _bt in range(10):
-                    s_b *= 0.5
-                    cand = np.clip(u_b - s_b, 0.0, 1.0)
-                    d2_cand = np.sum((curve(cand) - p_b) ** 2, axis=1)
-                    improved = d2_cand <= d2_b + 1e-24
-                    u_try[b_idx[improved]] = cand[improved]
-                    still = ~improved
-                    if not np.any(still):
-                        break
-                    b_idx = b_idx[still]
-                    s_b = s_b[still]
-                    u_b = u_b[still]
-                    p_b = p_b[still]
-                    d2_b = d2_b[still]
-                else:
-                    u_try[b_idx] = u_b
-                    done[b_idx] = True
-
-        u[ix] = np.where(done, uu, u_try)
-        active[ix[done]] = False
-
+    t_c = np.ascontiguousarray(curve.t, dtype=float)
+    cp_c = np.ascontiguousarray(curve.c, dtype=float)
+    if cp_c.ndim == 1:
+        cp_c = cp_c[:, None]
+    u, _, _ = _project_closest_u_raw(
+        t_c,
+        cp_c,
+        int(curve.k),
+        pts,
+        u0,
+        endpoints=(curve(0.0), curve(1.0)),
+        tol=1e-13,
+        iters=iters,
+    )
     return u
 
 
@@ -307,8 +416,14 @@ class CompactAirfoilModel:
         self._te_b1 = tuple(b(self.te_u_grid, nu=1) for b in self.basis)
         self._te_b2 = tuple(b(self.te_u_grid, nu=2) for b in self.basis)
 
-        # Caches for warm-starting Newton inversion and avoiding duplicate evals
-        self._cache: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        # Caches and pre-allocated buffers for fast residual / lazy-Jacobian eval
+        self._knots_c = tuple(np.ascontiguousarray(kv, dtype=float) for kv in self.knots)
+        self._eye = tuple(np.ascontiguousarray(np.eye(n, dtype=float)) for n in self.poles_per_side)
+        self._zero_th_res = np.zeros(len(self.thickness_grid), dtype=float)
+        self._zero_th_jac = np.zeros((len(self.thickness_grid), self.size), dtype=float)
+        self._zero_te_jac = np.zeros((len(self.te_u_grid), self.size), dtype=float)
+        self._fun_cache: tuple[np.ndarray, np.ndarray, tuple, list, tuple | None, list] | None = None
+        self._jac_cache: tuple[np.ndarray, np.ndarray] | None = None
         self._last_u_data: list[np.ndarray | None] = [None, None]
         self._last_u_thick: list[np.ndarray | None] = [None, None]
 
@@ -352,7 +467,10 @@ class CompactAirfoilModel:
                     np.array([y_te], dtype=z_arr.dtype),
                 ))
 
-            cps.append(np.column_stack((x, y)))
+            cp = np.empty((len(x), 2), dtype=x.dtype)
+            cp[:, 0] = x
+            cp[:, 1] = y
+            cps.append(cp)
 
         return cps[0], cps[1]
 
@@ -438,7 +556,10 @@ class CompactAirfoilModel:
                 dcp[2, 1, 1] = x[2] / 3.0
                 dcp[2, 1, sx] = dy2_dy1 * dcp[1, 1, sx] + dy2_dx2 * dx_dl[0] + dy2_dx3 * dx_dl[1]
 
-            cps.append(np.column_stack((x, y)))
+            cp = np.empty((len(x), 2), dtype=x.dtype)
+            cp[:, 0] = x
+            cp[:, 1] = y
+            cps.append(cp)
             dcps.append(dcp)
 
         return (cps[0], cps[1]), (dcps[0], dcps[1])
@@ -575,95 +696,180 @@ class CompactAirfoilModel:
             hi[sy] = 5.0
         return lo, hi
 
-    def evaluate(self, z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return (residuals, jacobian) scaled in units of 1e-4 chord (100 ppm)."""
+    def _eval_fun(self, z: np.ndarray) -> np.ndarray:
+        """Compute scaled residual vector and cache intermediate state for _eval_jac."""
         z_arr = np.asarray(z, dtype=float)
-        if self._cache is not None and np.array_equal(z_arr, self._cache[0]):
-            return self._cache[1], self._cache[2]
+        if self._fun_cache is not None and np.array_equal(z_arr, self._fun_cache[0]):
+            return self._fun_cache[1]
 
-        (cp_u, cp_l), (dcp_u, dcp_l) = self.control_points_and_jac(z_arr)
-        dcps = (dcp_u, dcp_l)
-        curves = (
-            BSpline(self.knots[0], cp_u, self.degree),
-            BSpline(self.knots[1], cp_l, self.degree),
-        )
+        cp_u, cp_l = self.control_points(z_arr)
+        cps = (np.ascontiguousarray(cp_u, dtype=float), np.ascontiguousarray(cp_l, dtype=float))
 
         residuals = []
-        jacobians = []
         scale = 1e-4
+        side_state = []
+        r_sides = []
 
         # 1. Data-fitting residuals on original normalized points
         for side, s in enumerate(self.data):
-            curve = curves[side]
-            dcp = dcps[side]
+            cp = cps[side]
+            kv = self._knots_c[side]
+            u0 = self._last_u_data[side]
+            if u0 is None:
+                u0 = np.sqrt(np.clip(s[:, 0] / max(float(s[-1, 0]), 1e-12), 0.0, 1.0))
+
             if self.residual_mode == "normal":
-                u = project_closest_u(curve, s, initial_u=self._last_u_data[side])
+                u, r, d1 = _project_closest_u_raw(
+                    kv,
+                    cp,
+                    self.degree,
+                    s,
+                    u0,
+                    endpoints=(cp[0], cp[-1]),
+                    tol=1e-9,
+                )
                 self._last_u_data[side] = u
-                mat = self.basis[side](u)
-                r = curve(u)
-                d1 = curve(u, nu=1)
-                speed = np.maximum(np.sqrt(d1[:, 0] ** 2 + d1[:, 1] ** 2), 1e-15)
-                # Unit normal rotated +90 deg from tangent: n = (-t_y, t_x)
-                # Matches vertical sign convention (positive when curve is above data)
-                nx = -d1[:, 1] / speed
-                ny = d1[:, 0] / speed
+                spd = np.maximum(np.sqrt(d1[:, 0] ** 2 + d1[:, 1] ** 2), 1e-15)
+                nx = -d1[:, 1] / spd
+                ny = d1[:, 0] / spd
                 diff = r - s
                 res = nx * diff[:, 0] + ny * diff[:, 1]
-                # Exact Envelope-Theorem Jacobian at orthogonal footpoint:
-                #   d(d_i)/dz = n_i . (dr(u*, z)/dz)
-                jac = nx[:, None] * (mat @ dcp[:, 0, :]) + ny[:, None] * (mat @ dcp[:, 1, :])
+                side_state.append((u, nx, ny))
+                r_sides.append(r)
             else:
-                u = invert_x(curve, s[:, 0], initial_u=self._last_u_data[side])
+                u, y_val = _invert_x_and_y_raw(
+                    kv, cp, self.degree, s[:, 0], u0, tol=1e-12, iters=20
+                )
                 self._last_u_data[side] = u
-                mat = self.basis[side](u)
-                d1 = curve(u, nu=1)
-                slope = np.divide(d1[:, 1], d1[:, 0], out=np.zeros(len(u)), where=d1[:, 0] > 1e-15)
-                jac = mat @ dcp[:, 1, :] - (mat @ dcp[:, 0, :]) * slope[:, None]
-                res = curve(u)[:, 1] - s[:, 1]
+                res = y_val - s[:, 1]
+                side_state.append((u, None, None))
+                r_sides.append(np.column_stack((s[:, 0], y_val)))
+
             residuals.append(res / scale)
-            jacobians.append(jac / scale)
 
         # 2. Hinge guard: nonnegative interior thickness (zero when upper >= lower)
+        thick_state = None
         if self.thickness_guard_weight > 0.0:
-            y_vals = []
-            y_jacs = []
-            for side in (0, 1):
-                curve = curves[side]
-                u = invert_x(curve, self.thickness_grid, initial_u=self._last_u_thick[side])
-                self._last_u_thick[side] = u
-                mat = self.basis[side](u)
-                d1 = curve(u, nu=1)
-                slope = np.divide(d1[:, 1], d1[:, 0], out=np.zeros(len(u)), where=d1[:, 0] > 1e-15)
-                dcp = dcps[side]
-                y_vals.append(curve(u)[:, 1])
-                y_jacs.append(mat @ dcp[:, 1, :] - (mat @ dcp[:, 0, :]) * slope[:, None])
-            thick = y_vals[0] - y_vals[1]
-            viol = np.maximum(0.0, -thick)
-            active = thick < 0.0
-            t_jac = np.where(active[:, None], -(y_jacs[0] - y_jacs[1]), 0.0)
-            residuals.append(self.thickness_guard_weight * viol)
-            jacobians.append(self.thickness_guard_weight * t_jac)
+            x0, y0 = r_sides[0][:, 0], r_sides[0][:, 1]
+            x1, y1 = r_sides[1][:, 0], r_sides[1][:, 1]
+            if np.any(np.diff(x0) < 0.0) or np.any(np.diff(x1) < 0.0):
+                near_idx = np.arange(len(self.thickness_grid))
+            else:
+                approx_thick = (
+                    np.interp(self.thickness_grid, x0, y0)
+                    - np.interp(self.thickness_grid, x1, y1)
+                )
+                near_thresh = 2e-3 if min(len(self.data[0]), len(self.data[1])) < 30 else 5e-4
+                near_idx = np.flatnonzero(approx_thick <= near_thresh)
+
+            if near_idx.size == 0:
+                residuals.append(self._zero_th_res)
+            else:
+                x_sub = self.thickness_grid[near_idx]
+                u_sub = []
+                y_sub = []
+                for side in (0, 1):
+                    u0_all = self._last_u_thick[side]
+                    u0_sub = np.sqrt(x_sub) if u0_all is None else u0_all[near_idx]
+                    ut, yt = _invert_x_and_y_raw(
+                        self._knots_c[side], cps[side], self.degree, x_sub, u0_sub, tol=1e-8
+                    )
+                    if u0_all is None:
+                        u0_all = np.sqrt(self.thickness_grid)
+                        self._last_u_thick[side] = u0_all
+                    u0_all[near_idx] = ut
+                    u_sub.append(ut)
+                    y_sub.append(yt)
+                thick_sub = y_sub[0] - y_sub[1]
+                active_sub = thick_sub < 0.0
+                if np.any(active_sub):
+                    viol = np.zeros(len(self.thickness_grid), dtype=float)
+                    viol[near_idx] = np.maximum(0.0, -thick_sub)
+                    residuals.append(self.thickness_guard_weight * viol)
+                    thick_state = (near_idx[active_sub], u_sub[0][active_sub], u_sub[1][active_sub])
+                else:
+                    residuals.append(self._zero_th_res)
 
         # 3. Hinge guard: prevent artificial trailing-edge curvature whip (|kappa| <= te_max_curvature)
+        te_state = []
         if self.te_curvature_guard_weight > 0.0:
             w_te = self.te_curvature_guard_weight
             k_lim = self.te_max_curvature
             for side in (0, 1):
-                cp = cp_u if side == 0 else cp_l
-                dcp = dcps[side]
-                b1 = self._te_b1[side]
-                b2 = self._te_b2[side]
-                d1 = b1 @ cp  # (M, 2)
-                d2 = b2 @ cp  # (M, 2)
+                cp = cps[side]
+                d1 = self._te_b1[side] @ cp  # (M, 2)
+                d2 = self._te_b2[side] @ cp  # (M, 2)
                 v2 = np.maximum(d1[:, 0] ** 2 + d1[:, 1] ** 2, 1e-24)
-                speed = np.sqrt(v2)
+                spd = np.sqrt(v2)
                 cross = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
-                kappa = cross / (v2 * speed)
+                kappa = cross / (v2 * spd)
                 abs_k = np.abs(kappa)
-                viol = np.maximum(0.0, abs_k - k_lim)
-                active = abs_k > k_lim
+                residuals.append(w_te * np.maximum(0.0, abs_k - k_lim))
+                te_state.append((abs_k > k_lim, kappa, d1, d2, v2, spd, cross))
 
+        # 4. Optional Marsden logit L2 regularization (disabled by default for CAD fits)
+        if self.x_spacing_reg_weight > 0.0:
+            w_reg = self.x_spacing_reg_weight
+            for side in (0, 1):
+                sx, _ = self.slices[side]
+                if self.mx[side] > 0:
+                    residuals.append(w_reg * (z_arr[sx] - self._marsden_logits[side]))
+
+        res_vec = np.concatenate(residuals)
+        self._fun_cache = (z_arr.copy(), res_vec, cps, side_state, thick_state, te_state)
+        return res_vec
+
+    def _eval_jac(self, z: np.ndarray) -> np.ndarray:
+        """Compute exact analytic Jacobian matrix, reusing _fun_cache state."""
+        z_arr = np.asarray(z, dtype=float)
+        if self._jac_cache is not None and np.array_equal(z_arr, self._jac_cache[0]):
+            return self._jac_cache[1]
+        if self._fun_cache is None or not np.array_equal(z_arr, self._fun_cache[0]):
+            self._eval_fun(z_arr)
+
+        _, _, cps, side_state, thick_state, te_state = self._fun_cache
+        _, dcps = self.control_points_and_jac(z_arr)
+        jacobians = []
+        scale = 1e-4
+
+        for side in (0, 1):
+            u, nx, ny = side_state[side]
+            kv = self._knots_c[side]
+            mat = _eval_spline(kv, self._eye[side], self.degree, u, 0)
+            dcp = dcps[side]
+            if self.residual_mode == "normal":
+                jac = nx[:, None] * (mat @ dcp[:, 0, :]) + ny[:, None] * (mat @ dcp[:, 1, :])
+            else:
+                d1 = _eval_spline(kv, cps[side], self.degree, u, 1)
+                slope = np.divide(d1[:, 1], d1[:, 0], out=np.zeros(len(u)), where=d1[:, 0] > 1e-15)
+                jac = mat @ dcp[:, 1, :] - (mat @ dcp[:, 0, :]) * slope[:, None]
+            jacobians.append(jac / scale)
+
+        if self.thickness_guard_weight > 0.0:
+            if thick_state is not None:
+                act_idx, u0_a, u1_a = thick_state
+                t_jac = np.zeros((len(self.thickness_grid), self.size), dtype=float)
+                y_jacs = []
+                for side, ut in ((0, u0_a), (1, u1_a)):
+                    kv = self._knots_c[side]
+                    mat = _eval_spline(kv, self._eye[side], self.degree, ut, 0)
+                    d1 = _eval_spline(kv, cps[side], self.degree, ut, 1)
+                    slope = np.divide(d1[:, 1], d1[:, 0], out=np.zeros(len(ut)), where=d1[:, 0] > 1e-15)
+                    dcp = dcps[side]
+                    y_jacs.append(mat @ dcp[:, 1, :] - (mat @ dcp[:, 0, :]) * slope[:, None])
+                t_jac[act_idx] = -self.thickness_guard_weight * (y_jacs[0] - y_jacs[1])
+                jacobians.append(t_jac)
+            else:
+                jacobians.append(self._zero_th_jac)
+
+        if self.te_curvature_guard_weight > 0.0:
+            w_te = self.te_curvature_guard_weight
+            for side in (0, 1):
+                active, kappa, d1, d2, v2, spd, cross = te_state[side]
                 if np.any(active):
+                    dcp = dcps[side]
+                    b1 = self._te_b1[side]
+                    b2 = self._te_b2[side]
                     sgn = np.where(kappa >= 0.0, 1.0, -1.0)
                     jx1 = b1 @ dcp[:, 0, :]
                     jy1 = b1 @ dcp[:, 1, :]
@@ -676,30 +882,32 @@ class CompactAirfoilModel:
                         - d1[:, 1:2] * jx2
                     )
                     dv2 = 2.0 * (d1[:, 0:1] * jx1 + d1[:, 1:2] * jy1)
-                    dk = dcross / (v2 * speed)[:, None] - 1.5 * cross[:, None] * dv2 / (v2 * v2 * speed)[:, None]
-                    k_jac = np.where(active[:, None], sgn[:, None] * dk, 0.0)
+                    dk = dcross / (v2 * spd)[:, None] - 1.5 * cross[:, None] * dv2 / (v2 * v2 * spd)[:, None]
+                    jacobians.append(w_te * np.where(active[:, None], sgn[:, None] * dk, 0.0))
                 else:
-                    k_jac = np.zeros((len(self.te_u_grid), self.size), dtype=float)
+                    jacobians.append(self._zero_te_jac)
 
-                residuals.append(w_te * viol)
-                jacobians.append(w_te * k_jac)
-
-        # 4. Optional Marsden logit L2 regularization (disabled by default for CAD fits)
         if self.x_spacing_reg_weight > 0.0:
             w_reg = self.x_spacing_reg_weight
             for side in (0, 1):
                 sx, _ = self.slices[side]
                 mx = self.mx[side]
                 if mx > 0:
-                    residuals.append(w_reg * (z_arr[sx] - self._marsden_logits[side]))
                     reg_jac = np.zeros((mx, self.size), dtype=float)
                     reg_jac[np.arange(mx), np.arange(sx.start, sx.stop)] = w_reg
                     jacobians.append(reg_jac)
 
-        res_vec = np.concatenate(residuals)
         jac_mat = np.vstack(jacobians)
-        self._cache = (z_arr.copy(), res_vec, jac_mat)
-        return res_vec, jac_mat
+        self._jac_cache = (z_arr.copy(), jac_mat)
+        return jac_mat
+
+    def evaluate_residuals(self, z: np.ndarray) -> np.ndarray:
+        """Return scaled residuals without computing the Jacobian."""
+        return self._eval_fun(z)
+
+    def evaluate(self, z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return (residuals, jacobian) scaled in units of 1e-4 chord (100 ppm)."""
+        return self._eval_fun(z), self._eval_jac(z)
 
     def fit(
         self,
@@ -721,9 +929,9 @@ class CompactAirfoilModel:
 
         tic = time.perf_counter()
         result = least_squares(
-            lambda z: self.evaluate(z)[0],
+            self._eval_fun,
             z0,
-            jac=lambda z: self.evaluate(z)[1],
+            jac=self._eval_jac,
             bounds=(lo, hi),
             x_scale="jac",
             method="trf",
