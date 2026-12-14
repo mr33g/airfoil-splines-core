@@ -5,7 +5,6 @@ from .auto_fit import (
     AutoFitResult,
     auto_fit_airfoil,
     auto_fit_config_for_bias,
-    auto_fit_config_for_pso,
     normal_error_metrics,
     project_closest_u,
 )
@@ -21,6 +20,14 @@ from .fixed_x import (
     convert_to_fixed_x,
     uniform_fixed_x_knots,
 )
+from .pso_prepare import (
+    DEFAULT_PSO_MAX_POLES,
+    DEFAULT_PSO_MAX_POLE_SPAN,
+    DEFAULT_PSO_MIN_POLES,
+    PSOConversion,
+    convert_for_pso,
+    refine_curve_for_pso,
+)
 
 __version__ = "0.6.0"
 __all__ = [
@@ -30,14 +37,19 @@ __all__ = [
     "AutoFitResult",
     "BSPModelData",
     "FixedXConversion",
+    "PSOConversion",
     "DEFAULT_FIXED_X_DEGREE",
     "DEFAULT_FIXED_X_KNOTS",
     "DEFAULT_FIXED_X_POLES",
     "FIXED_X_CHECK_PARAMETERS",
+    "DEFAULT_PSO_MAX_POLES",
+    "DEFAULT_PSO_MAX_POLE_SPAN",
+    "DEFAULT_PSO_MIN_POLES",
     "auto_fit_airfoil",
     "auto_fit_config_for_bias",
-    "auto_fit_config_for_pso",
+    "convert_for_pso",
     "convert_to_fixed_x",
+    "refine_curve_for_pso",
     "uniform_fixed_x_knots",
     "export_bspline_to_bsp",
     "load_airfoil_data",
